@@ -1,0 +1,455 @@
+:root {
+  --bg: #050604;
+  --fg: #e8e1d3;
+  --green: #21c785;
+  --dim: #7b8378;
+  --quiet: #50584f;
+  --border: #182019;
+  --warn: #c96d5d;
+  --surface: #080a07;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  letter-spacing: 0;
+}
+
+button, input, select, textarea {
+  font-family: "JetBrains Mono", "Fira Code", "Courier New", monospace;
+}
+
+button, input, select {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  padding: 7px 9px;
+}
+
+button:hover, select:hover {
+  border-color: var(--green);
+}
+
+input:hover, input:focus {
+  border-color: var(--green);
+  outline: none;
+}
+
+#app {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 24px;
+  max-width: 1500px;
+  margin: 0 auto;
+  padding: 22px;
+}
+
+.workspace {
+  min-width: 0;
+}
+
+.sidebar {
+  width: 150px;
+  padding: 6px 12px 0 0;
+  opacity: .58;
+  transition: opacity 120ms ease;
+}
+
+.sidebar:hover {
+  opacity: 1;
+}
+
+.sidebar-title {
+  color: var(--quiet);
+  font-family: "JetBrains Mono", "Fira Code", "Courier New", monospace;
+  font-size: 10px;
+  letter-spacing: .08em;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+}
+
+.dashboard-link {
+  display: block;
+  width: 100%;
+  text-align: left;
+  color: var(--quiet);
+  border-color: transparent;
+  background: transparent;
+  margin-bottom: 6px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-link.active {
+  color: var(--fg);
+  border-left-color: var(--green);
+  padding-left: 8px;
+}
+
+.topbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px 16px;
+  align-items: end;
+  border-bottom: 0;
+  padding-bottom: 8px;
+}
+
+.topbar-title {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+h1, h2, h3, p { margin: 0; }
+
+h1 {
+  color: var(--fg);
+  font-size: 28px;
+  font-weight: 400;
+}
+
+h2 {
+  color: var(--quiet);
+  font-family: "JetBrains Mono", "Fira Code", "Courier New", monospace;
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: .08em;
+  margin: 26px 0 8px;
+  text-transform: uppercase;
+}
+
+.label, .status, .meta {
+  color: var(--dim);
+  font-family: "JetBrains Mono", "Fira Code", "Courier New", monospace;
+  font-size: 12px;
+}
+
+.vars, .actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.vars {
+  justify-content: flex-start;
+}
+
+.actions {
+  justify-content: flex-end;
+}
+
+.actions > button,
+.actions > .settings > summary {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 10px;
+}
+
+.settings {
+  position: relative;
+}
+
+.settings summary {
+  display: block;
+  cursor: pointer;
+  color: var(--dim);
+  border: 1px solid var(--border);
+  padding: 8px 10px;
+  user-select: none;
+}
+
+.settings[open] summary {
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.settings label {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 3;
+  width: 260px;
+  display: grid;
+  gap: 6px;
+  color: var(--dim);
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 10px;
+}
+
+.var {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.var label {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.input-var {
+  display: flex;
+  gap: 6px;
+}
+
+.input-var input {
+  min-width: 260px;
+}
+
+.date-range-control {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.date-range-custom {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.date-range-custom[hidden] {
+  display: none;
+}
+
+.date-range-custom input {
+  width: 132px;
+}
+
+.status {
+  min-height: 18px;
+  padding-top: 10px;
+}
+
+.section-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 18px 20px;
+}
+
+.panel {
+  grid-column: span var(--w, 12);
+  min-height: calc(var(--h, 4) * 72px);
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  padding: 12px 4px 4px;
+  overflow: visible;
+}
+
+.panel h3 {
+  color: var(--green);
+  font-family: "JetBrains Mono", "Fira Code", "Courier New", monospace;
+  font-size: 12px;
+  font-weight: 400;
+  margin-bottom: 4px;
+}
+
+.chart {
+  width: 100%;
+  height: calc(var(--h, 4) * 68px);
+  min-height: 240px;
+}
+
+.metric {
+  color: var(--green);
+  font-size: 36px;
+  line-height: 1.1;
+  margin-top: 22px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.table-wrap {
+  width: 100%;
+  max-height: calc(var(--h, 4) * 68px);
+  overflow: auto;
+}
+
+.data-table {
+  table-layout: auto;
+  width: max-content;
+  min-width: 100%;
+}
+
+th, td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.data-table th,
+.data-table td {
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
+  color: var(--dim);
+  font-weight: 500;
+  user-select: none;
+}
+
+td {
+  color: var(--fg);
+}
+
+.sortable {
+  position: relative;
+  padding-right: 12px;
+}
+
+.th-sort {
+  width: max-content;
+  min-width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  color: var(--dim);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.th-sort:hover {
+  color: var(--green);
+}
+
+.sort-indicator {
+  color: var(--green);
+  min-width: 1ch;
+}
+
+.col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.col-resizer:hover {
+  background: var(--green);
+}
+
+.kv-table th {
+  width: 34%;
+  position: static;
+  color: var(--dim);
+}
+
+.kv-table td {
+  color: var(--fg);
+}
+
+.error {
+  color: var(--warn);
+  white-space: pre-wrap;
+}
+
+.note {
+  color: var(--fg);
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.debug {
+  height: 14px;
+  margin-top: 2px;
+  color: var(--quiet);
+  font-family: "JetBrains Mono", "Fira Code", "Courier New", monospace;
+  font-size: 10px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.panel:hover .debug,
+.debug:focus-within {
+  opacity: 1;
+}
+
+.debug summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.debug pre {
+  overflow: auto;
+  max-height: 180px;
+  margin: 8px 0 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  color: var(--dim);
+}
+
+.drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(720px, 100vw);
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+  padding: 14px;
+  z-index: 10;
+}
+
+.drawer-head, .drawer-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  color: var(--green);
+  margin-bottom: 10px;
+}
+
+textarea {
+  width: 100%;
+  height: calc(100vh - 110px);
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  padding: 12px;
+  resize: none;
+}
+
+@media (max-width: 900px) {
+  #app { grid-template-columns: 1fr; }
+  .sidebar {
+    width: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    padding-right: 0;
+    padding-bottom: 12px;
+  }
+  .topbar { grid-template-columns: 1fr; }
+  .actions { justify-content: flex-start; }
+  .section-grid { grid-template-columns: 1fr; }
+  .panel { grid-column: span 1; }
+}

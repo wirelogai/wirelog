@@ -1,0 +1,62 @@
+version: 2
+
+builds:
+  - id: wl
+    main: .
+    binary: wl
+    ldflags:
+      - -s -w
+      - -X github.com/wirelogai/wirelog-cli/cmd.version={{.Version}}
+      - -X github.com/wirelogai/wirelog-cli/cmd.commit={{.ShortCommit}}
+      - -X github.com/wirelogai/wirelog-cli/cmd.date={{.Date}}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    env:
+      - CGO_ENABLED=0
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "wl_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - THIRD_PARTY_NOTICES.txt
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+
+brews:
+  - repository:
+      owner: wirelogai
+      name: homebrew-tap
+    name: wl
+    homepage: https://wirelog.ai
+    description: "WireLog CLI — headless analytics for agents and LLMs"
+    install: |
+      bin.install "wl"
+      doc.install "LICENSE", "THIRD_PARTY_NOTICES.txt"
+    test: |
+      system bin/"wl", "version"
+
+nfpms:
+  - formats: [deb, rpm, apk]
+    homepage: https://wirelog.ai
+    description: "WireLog CLI — headless analytics for agents and LLMs"
+    maintainer: "WireLog <hello@wirelog.ai>"
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/wl/LICENSE
+      - src: THIRD_PARTY_NOTICES.txt
+        dst: /usr/share/doc/wl/THIRD_PARTY_NOTICES.txt

@@ -1,0 +1,125 @@
+version: "2"
+
+linters:
+  default: all
+  disable:
+    # Formatting / style linters — opinionated, not bug-finding
+    - cyclop            # cyclomatic complexity — too noisy for query compiler
+    - funlen            # function length limit
+    - gocognit          # cognitive complexity
+    - lll               # line length
+    - nlreturn          # blank lines before return
+    - wsl               # whitespace formatting (deprecated, noisy)
+    - wsl_v5            # whitespace formatting
+    - godot             # comments must end with period
+    - varnamelen        # variable name length
+    - nonamedreturns    # named returns are fine when used well
+    - ireturn           # returning interfaces is fine
+    - mnd               # magic number detector — too noisy
+    - depguard          # dependency allowlist — not configured
+    - tagalign          # struct tag alignment — cosmetic
+    - godox             # TODO/FIXME comments — we want to keep those
+    - tagliatelle       # struct tag naming convention
+    - testpackage       # requiring _test package suffix
+    - paralleltest      # requiring t.Parallel() everywhere
+    - tparallel         # parallel test helper
+    - containedctx      # context in struct — sometimes necessary
+    - exhaustruct       # requiring all struct fields — way too noisy
+    - exhaustruct_v5    # versioned replacement for exhaustruct; same rationale
+    - gomodguard        # deprecated predecessor; gomodguard_v2 remains enabled
+    - gomoddirectives   # go.mod directives
+    - interfacebloat    # interface size limit
+    - musttag           # struct tag enforcement — not relevant here
+    - dupl              # duplicate code detection — too aggressive
+    - goheader          # file header requirement
+    - grouper           # import/const/var grouping
+    - importas          # import alias enforcement
+    - promlinter        # prometheus metrics naming
+    - protogetter       # protobuf getter usage
+    - recvcheck         # receiver type consistency
+
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+    govet:
+      enable-all: true
+    gosec:
+      excludes: []
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+        - experimental
+        - opinionated
+      disabled-checks:
+        - sprintfQuotedString  # false-positives on DSL/JSON template strings
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: exported
+          arguments: ["checkPrivateReceivers"]
+        - name: if-return
+        - name: increment-decrement
+        - name: var-naming
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: indent-error-flow
+        - name: errorf
+        - name: empty-block
+        - name: superfluous-else
+        - name: unused-parameter
+        - name: unreachable-code
+        - name: redefines-builtin-id
+        - name: waitgroup-by-value
+        - name: unconditional-recursion
+        - name: defer
+        - name: unexported-return
+        - name: early-return
+        - name: unnecessary-stmt
+        - name: useless-break
+    staticcheck:
+      checks: ["all"]
+    exhaustive:
+      default-signifies-exhaustive: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    perfsprint:
+      strconcat: false
+
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Test files get some slack
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+          - forcetypeassert
+          - wrapcheck
+          - err113
+          - goconst
+          - gocyclo
+          - maintidx
+      # Generated or embedded SQL migrations
+      - path: internal/db/.*\.go
+        linters:
+          - wrapcheck
+
+output:
+  formats:
+    text:
+      print-linter-name: true
+
+run:
+  timeout: 5m

@@ -1,0 +1,16 @@
+# For `gitleaks dir`, which every published copy passes. The scripts name this file
+# themselves, because gitleaks would otherwise take rules from the folder it scans.
+title = "WireLog"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "wirelog-key"
+description = "A WireLog secret key, admin key or access token"
+regex = '''\b(?:(?:sk|ak)_[0-9a-z]{32}|aat_[0-9a-z]{40})\b'''
+keywords = ["sk_", "ak_", "aat_"]
+
+[[allowlists]]
+description = "Made-up keys in tests/ingest_test.go"
+regexes = ['''_invalidkey12345678901234$''']

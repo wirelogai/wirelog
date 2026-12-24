@@ -1,0 +1,44 @@
+# WireLog in one container. Copy this next to your other services.
+services:
+  wirelog:
+    # Until an image is published: docker build -t wirelog .
+    image: wirelog
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - wirelog:/data
+    # WireLog writes to /data and /tmp only, and needs no privileges. What it keeps
+    # in /tmp, such as the bucket's key for ClickHouse, stays off the disk.
+    read_only: true
+    tmpfs: /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Time to finish requests, store buffered events and close the databases.
+    stop_grace_period: 60s
+    # Docker keeps every log line for ever unless told otherwise.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      # At least 12 characters.
+      WIRELOG_ADMIN_PASSWORD: ${WIRELOG_ADMIN_PASSWORD:?set WIRELOG_ADMIN_PASSWORD}
+      # Backups go here, and an empty volume is filled from here. Give each
+      # instance its own bucket or prefix. The store must support conditional
+      # writes; Cloudflare R2 and Amazon S3 do.
+      WIRELOG_BUCKET_URL: ${WIRELOG_BUCKET_URL:?such as https://ACCOUNT.r2.cloudflarestorage.com/BUCKET/wirelog}
+      WIRELOG_BUCKET_KEY_ID: ${WIRELOG_BUCKET_KEY_ID:?set WIRELOG_BUCKET_KEY_ID}
+      WIRELOG_BUCKET_SECRET: ${WIRELOG_BUCKET_SECRET:?set WIRELOG_BUCKET_SECRET}
+      # "auto" fits R2. For Amazon S3 use the bucket's region.
+      WIRELOG_BUCKET_REGION: ${WIRELOG_BUCKET_REGION:-auto}
+      # Optional, with their defaults:
+      # WIRELOG_BACKUP_INTERVAL: 6h
+      # WIRELOG_BACKUP_RETAIN_DAYS: 30
+      # WIRELOG_CLICKHOUSE_MEMORY_MB: 2048
+      # Passwords and keys can also come from files, as with Docker secrets:
+      # WIRELOG_ADMIN_PASSWORD_FILE: /run/secrets/wirelog_admin_password
+
+volumes:
+  wirelog:

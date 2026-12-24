@@ -1,0 +1,155 @@
+---
+/**
+ * Custom PageTitle override for Starlight.
+ * Renders the page title followed by LLM action buttons.
+ */
+---
+
+<h1 id="_top">{Astro.locals.starlightRoute.entry.data.title}</h1>
+
+<div class="llm-bar">
+  <div class="llm-actions">
+    <button class="llm-btn" id="copy-md-btn" title="Copy this page as Markdown">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      <span id="copy-md-label">Copy as Markdown</span>
+    </button>
+    <a class="llm-btn" id="view-md-btn" href="#" target="_blank" rel="noopener" title="Open the markdown version">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      View as markdown
+    </a>
+    <button class="llm-btn" id="copy-md-link-btn" title="Copy the markdown URL for this page">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3.35-3.35a5 5 0 0 0-7.07-7.07L12 4"/><path d="M14 11a5 5 0 0 0-7.54-.54L3.11 13.8a5 5 0 0 0 7.07 7.07L12 20"/></svg>
+      <span id="copy-md-link-label">Copy Markdown Link</span>
+    </button>
+  </div>
+</div>
+
+<script>
+  function getMarkdownPathname(pathname: string): string {
+    const trimmed = pathname.replace(/\/+$/, '');
+    if (!trimmed) {
+      return '/index.md';
+    }
+    if (trimmed.endsWith('.md')) {
+      return trimmed;
+    }
+    return `${trimmed}.md`;
+  }
+
+  function getMarkdownURL(): URL {
+    return new URL(getMarkdownPathname(window.location.pathname), window.location.origin);
+  }
+
+  function getFallbackMarkdown(): string {
+    const content = document.querySelector('[data-pagefind-body]') ||
+                    document.querySelector('main') ||
+                    document.querySelector('article');
+    if (!content) return '';
+
+    const clone = content.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('nav, script, style, .llm-bar, footer').forEach(el => el.remove());
+
+    const title = document.querySelector('h1')?.textContent?.trim() || document.title;
+    const url = window.location.href;
+    return `# ${title}\n\nSource: ${url}\n\n${clone.textContent?.trim() || ''}`;
+  }
+
+  async function getPageMarkdown(): Promise<string> {
+    const markdownURL = getMarkdownURL();
+    try {
+      const response = await fetch(markdownURL.toString(), {
+        headers: { Accept: 'text/markdown, text/plain' }
+      });
+      if (response.ok) {
+        return await response.text();
+      }
+    } catch (_) {
+      // Ignore fetch errors and fall back to DOM extraction.
+    }
+    return getFallbackMarkdown();
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    const copyBtn = document.getElementById('copy-md-btn');
+    const copyLabel = document.getElementById('copy-md-label');
+    const viewMarkdownBtn = document.getElementById('view-md-btn') as HTMLAnchorElement | null;
+    const copyMarkdownLinkBtn = document.getElementById('copy-md-link-btn');
+    const copyMarkdownLinkLabel = document.getElementById('copy-md-link-label');
+    const markdownURL = getMarkdownURL();
+
+    if (viewMarkdownBtn) {
+      viewMarkdownBtn.href = markdownURL.toString();
+    }
+
+    if (copyBtn && copyLabel) {
+      copyBtn.addEventListener('click', async () => {
+        const md = await getPageMarkdown();
+        navigator.clipboard.writeText(md).then(() => {
+          copyLabel.textContent = 'Copied!';
+          setTimeout(() => { copyLabel.textContent = 'Copy as Markdown'; }, 1500);
+        });
+      });
+    }
+
+    if (copyMarkdownLinkBtn && copyMarkdownLinkLabel) {
+      copyMarkdownLinkBtn.addEventListener('click', () => {
+        navigator.clipboard.writeText(markdownURL.toString()).then(() => {
+          copyMarkdownLinkLabel.textContent = 'Copied!';
+          setTimeout(() => { copyMarkdownLinkLabel.textContent = 'Copy Markdown Link'; }, 1500);
+        });
+      });
+    }
+  });
+</script>
+
+<style>
+  h1 {
+    margin-top: 1rem;
+    font-size: var(--sl-text-h1);
+    line-height: var(--sl-line-height-headings);
+    font-weight: 600;
+    color: var(--sl-color-white);
+  }
+
+  .llm-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 0.75rem;
+    margin-bottom: 1rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--sl-color-gray-5);
+  }
+
+  .llm-actions {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .llm-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    background: none;
+    color: var(--sl-color-gray-3);
+    border: 1px solid var(--sl-color-gray-5);
+    padding: 0.3rem 0.6rem;
+    font-size: 0.8rem;
+    font-family: inherit;
+    cursor: pointer;
+    text-decoration: none;
+    transition: color 0.15s, border-color 0.15s;
+  }
+
+  .llm-btn:hover {
+    color: var(--sl-color-text-accent);
+    border-color: var(--sl-color-text-accent);
+  }
+
+  .llm-btn svg {
+    flex-shrink: 0;
+  }
+</style>

@@ -1,0 +1,12 @@
+.git
+.idea
+.env
+.env.*
+data
+bin
+repos
+**/node_modules
+**/*.log
+**/*.key
+**/*.pem
+**/id_*

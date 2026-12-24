@@ -1,0 +1,22 @@
+# Versions are fixed everywhere, so something has to notice new ones.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories: [/, /tools/cli]
+    schedule: { interval: weekly }
+    groups: { go: { patterns: ["*"] } }
+  - package-ecosystem: npm
+    directories: [/clients/typescript, /docs-site]
+    schedule: { interval: weekly }
+    groups: { npm: { patterns: ["*"] } }
+  - package-ecosystem: docker
+    directories: [/, /scripts/runtime-test]
+    schedule: { interval: weekly }
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: weekly }
+  # Also the workflows that the released copies run.
+  - package-ecosystem: github-actions
+    directories: [/, /clients/python/.github/workflows, /clients/typescript/.github/workflows, /tools/cli/.github/workflows, /docs-site/.github/workflows]
+    schedule: { interval: weekly }
+    groups: { actions: { patterns: ["*"] } }

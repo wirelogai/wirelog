@@ -1,0 +1,50 @@
+{
+  "name": "wirelog",
+  "version": "0.7.0",
+  "description": "WireLog analytics client for Node.js and browsers — zero runtime dependencies",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist/**/*",
+    "!dist/**/*.test.*"
+  ],
+  "scripts": {
+    "build": "vite build && tsc --project tsconfig.build.json",
+    "test": "tsc --noEmit && tsx --test src/*.test.ts",
+    "prepublishOnly": "pnpm run build"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.2",
+    "tsx": "4.23.13",
+    "typescript": "7.0.2",
+    "vite": "8.4.4"
+  },
+  "engines": {
+    "node": ">=18",
+    "pnpm": "12.30.0"
+  },
+  "packageManager": "pnpm@12.30.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wirelogai/wirelog-typescript.git"
+  },
+  "keywords": [
+    "wirelog",
+    "analytics",
+    "events",
+    "tracking",
+    "ai-agents",
+    "headless-analytics"
+  ]
+}

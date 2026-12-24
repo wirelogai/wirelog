@@ -1,0 +1,252 @@
+---
+title: "Dashboards"
+description: "Agent-authored YAML dashboards for local viewing, export, and authenticated project sync."
+---
+
+Dashboards are source-controlled YAML files of WireLog queries. Render them locally, export HTML, or sync validated versions into the authenticated project page. WireLog remains query-first: there is no visual builder, public dashboard URL, embed, or anonymous sharing.
+
+## Commands
+
+```bash
+wl dashboard init --output dashboard.yaml
+wl dashboard init --output -
+wl dashboard schema --output -
+wl dashboard validate --file dashboard.yaml
+wl dashboard validate --file - --json
+wl dashboard run --file dashboard.yaml --json
+wl dashboard run --file dashboard.yaml --var range=7d --format markdown
+wl dashboard view --file dashboard.yaml --open
+wl dashboard view --file ./dashboards
+wl dashboard sync --file dashboard.yaml
+wl dashboard sync --file ./dashboards
+wl dashboard sync --file dashboard.yaml --host https://wirelog.example.com
+wl dashboard delete product-growth
+wl dashboard save --file dashboard.yaml --output index.html --mode report
+wl dashboard save --file dashboard.yaml --output - --mode report
+wl dashboard save --file dashboard.yaml --output index.html --mode interactive --token-env WIRELOG_DASHBOARD_TOKEN
+```
+
+`wl dashboard run` executes every non-Markdown card query in one dashboard file and prints structured results.
+
+`wl dashboard view --file <dir>` discovers `.yaml` and `.yml` dashboards under that directory and renders a sidebar for switching dashboards.
+Each dashboard also has a stable local route, such as `/dashboard/usage.yaml`; extensionless routes like `/dashboard/usage` work when unambiguous.
+
+## Sync into a project
+
+`wl dashboard sync` sends one dashboard or a directory to the project bound to the current API credential. It never accepts a project ID.
+
+- Add a stable root `id`, for example `product-growth`; one-file sync may use `--id`, and legacy files fall back to the filename.
+- `aat_` tokens need `dashboards` scope. `sk_` can also sync; `pk_` and `ak_` cannot. Every dashboard belongs to its project; the older `--visibility` flag is still accepted but no longer changes anything.
+- The server independently validates strict YAML, stores the newest 100 immutable content versions, and reuses the current version when canonical content is unchanged.
+- The server refuses YAML anchors and aliases, fields that are too long, dashboards over 1 MB, and WireLog API keys. A project holds at most 100 dashboards and 10 MB with all their versions; the oldest versions go first.
+- `wl dashboard delete <id>` deletes a synced dashboard and all its versions. The YAML file stays.
+- `/project/{projectID}` is an authenticated entry route: projects without stored events go to Setup, while active projects go to `/project/{projectID}/dashboards`.
+- Synced dashboards appear in an indented, collapsible document list beneath the active Dashboards destination and in a compact title-adjacent switcher. Both switch the same inline workspace without narrowing the renderer. Browser queries remain session-authenticated and bound to that project.
+- The switcher lists every dashboard in the project.
+- Projects without a dashboard show the starter, preview, and sync workflow with links to this guide, the CLI reference, and access tokens.
+- Dashboard IDs are unique within a project; syncing the same ID again updates that dashboard.
+
+## Export modes
+
+- `report`: fixed data, no token embedded.
+- `interactive`: embeds a query-scoped `aat_` token and lets browser controls re-run `/query`.
+
+Interactive exports reject `pk_`, `sk_`, and `ak_`.
+Create a token with only `query` scope and a short expiration.
+When written to a file, interactive exports use owner-only permissions because
+the HTML contains the token: `0600` on Unix and a protected current-user DACL
+on Windows.
+
+A browser sends such a file's queries with `Origin: null`, which only `"*"` in the project's `allowed_origins` accepts. Otherwise serve the file from an origin in that list.
+
+## Creating dashboards with agents
+
+- Start with discovery:
+  - `wl query "inspect * | last 30d" --json`
+  - `wl query "* | last 30d | count by event_type | top 20" --json`
+- Use `wl dashboard schema --output -` when generating YAML.
+- Validate before viewing or exporting.
+- Test representative card queries with `wl query "..." --json` while authoring. Verify sources, filters, fields, rows, columns, and values match the card intent before trusting the YAML.
+- Run the dashboard as data with `wl dashboard run --file dashboard.yaml --json`; fix unexpected zeros, empty rows, missing columns, or wrong modes before viewing/exporting.
+- Use root `order` values like `10`, `20`, `30` for dashboard directories.
+- Use root `timezone` to localize time display.
+- Use the built-in `range` date-range control for time windows; use shared variables for segments.
+- Use explicit chart options when columns are ambiguous.
+
+## YAML
+
+```yaml
+version: 1
+id: product-growth
+title: Product Growth
+order: 10
+refresh: 60s
+timezone: UTC
+
+variables:
+  range:
+    label: Range
+    type: date_range
+    default: 30d
+  platform:
+    label: Platform
+    type: select
+    default: all
+    options:
+      - label: All
+        value: all
+        fragment: ""
+      - label: Web
+        value: web
+        fragment: '| where _platform = "web"'
+
+sections:
+  - title: Acquisition
+    cards:
+      - id: acquisition-trends
+        title: Acquisition Trends
+        kind: chart
+        viz: line
+        layout: {w: 8, h: 4}
+        queries:
+          - name: Signups
+            query: signup {{range.stage}} {{platform.fragment}} | count by day
+          - name: Activations
+            query: activate {{range.stage}} {{platform.fragment}} | count by day
+```
+
+Variables are dashboard-level anchors. Dashboards automatically get a `range` date-range control unless they define their own `variables.range`. Use `{{range.stage}}` for a full time stage such as `| last 30d` or `| from 2026-04-01 to 2026-05-01`; old `| last {{range}}` templates still work for preset/custom values. Cards can also opt in with `{{platform.fragment}}` or safe input fragments.
+
+A `funnel` visualization of a `funnel` query draws how many users reached at least each step, named by the step's event. The query itself answers with each user's furthest step, which a `table` shows. With `by`, every step has a bar for each group: the 8 largest, and the others together.
+
+Cards define either `query` or `queries`, not both. Use `queries` for overlays and explicit comparisons.
+
+## Directory ordering
+
+- `order: 10` controls sidebar order in `wl dashboard view --file ./dashboards`.
+- Dashboards with `order > 0` appear first, sorted ascending.
+- Dashboards without `order` sort by filename after ordered dashboards.
+- Leave gaps so agents can insert dashboards later.
+- Direct URLs use `/dashboard/<id>`, where `<id>` is the relative file path from the dashboard directory.
+
+## Variables
+
+Select variables use whitelisted values. Fragments are author-controlled YAML, not viewer text:
+
+```yaml
+variables:
+  platform:
+    label: Platform
+    type: select
+    default: all
+    options:
+      - label: All
+        value: all
+        fragment: ""
+      - label: Web
+        value: web
+        fragment: '| where _platform = "web"'
+```
+
+Dynamic dropdown variables can load options from WireLog data. Static options are preserved first; dynamic options are sorted by ASCII value:
+
+```yaml
+variables:
+  country:
+    label: Country
+    type: select
+    default: all
+    options:
+      - label: All
+        value: all
+        fragment: ""
+    query: '* | last 30d | count by _country | top 25'
+    value_column: _country
+    label_column: _country
+    fragment_template: '| where _country = "{{value}}"'
+```
+
+Input variables are submit-only. Use them for user lookup dashboards with safe named fragments:
+
+```yaml
+variables:
+  subject:
+    label: User
+    type: input
+    input: email
+    required: true
+    submit: true
+    placeholder: "email or *@example.com"
+    allow_domain_wildcard: true
+    fragments:
+      events:
+        exact_field: user.email
+        domain_field: user.email_domain
+      users:
+        exact_field: email
+        domain_field: email_domain
+```
+
+Exact emails become equality filters. `*@example.com` becomes a domain equality filter when `allow_domain_wildcard` is true.
+
+```yaml
+query: '* {{subject.events_fragment}} {{range.stage}} | list | limit 100'
+query: 'users {{subject.users_fragment}} | list'
+```
+
+## Cards
+
+Supported card kinds:
+
+- `metric`
+- `chart`
+- `table`
+- `events`
+- `funnel`
+- `retention`
+- `journey`
+- `sessions`
+- `lifecycle`
+- `stickiness`
+- `users`
+- `inspect`
+- `markdown`
+
+Supported visualizations:
+
+- `number`
+- `line`
+- `area`
+- `bar`
+- `pie`
+- `table`
+- `event-stream`
+- `funnel`
+- `retention-grid`
+- `path`
+- `lifecycle`
+- `histogram`
+- `json`
+- `markdown`
+
+Chart cards can pin column bindings when inference would be ambiguous:
+
+```yaml
+options: {x: day, y: value, series: _browser}
+query: 'page_view {{range.stage}} | count by day, _browser | top 50'
+```
+
+Line, area, and bar charts render time bucket columns (`hour`, `day`, `week`, `month`, date/time fields) on chronological axes. Multi-series time charts are aligned to one shared bucket domain; missing buckets render as gaps instead of lines connecting across absent data. Line and area charts keep the active time bucket live, draw the final segment as dashed, and mark its tooltip `partial` so current data stays visible without implying a complete-period comparison. For grouped time queries, set `options.x`, `options.y`, and `options.series` explicitly when the result has more than one non-metric column.
+
+Local dashboards start the first two visible cards immediately, then start the next card in layout order whenever one finishes. Each card paints independently. The local server runs at most two queries at once, as many as a server runs for one project, coalesces identical in-flight queries, and keeps a short, refresh-aware result cache. Manual refresh bypasses older cached results while preserving deduplication within that refresh. Interactive exports retain bounded multi-card requests, and synced project dashboards load two cards at a time in visual order. Cards entering the viewport settle for 400 ms. Required inputs are prompted before any scroll-to-load copy appears. Query rate limits are surfaced immediately instead of being hidden behind automatic retry sleeps.
+
+Dashboard-side ratios divide the first query by the second query:
+
+```yaml
+options: {calculate: ratio, x: day, y: value}
+queries:
+  - name: Purchases
+    query: purchase {{range.stage}} | count by day
+  - name: Signups
+    query: signup {{range.stage}} | count by day
+```

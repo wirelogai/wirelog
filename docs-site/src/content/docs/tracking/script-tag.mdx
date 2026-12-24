@@ -1,0 +1,183 @@
+---
+title: "Script Tag"
+description: "Browser tracking with the WireLog script tag."
+---
+
+Lightweight browser SDK. No build step. Single script tag. Sends events via `sendBeacon` with XHR fallback.
+
+## Installation
+
+```html
+<script
+  src="https://wirelog.example.com/public/wirelog.js"
+  data-key="pk_your_public_key"
+></script>
+```
+
+### Script attributes
+
+| Attribute | Required | Description |
+|---|---|---|
+| `data-key` | Yes | Public API key (`pk_...`) |
+| `data-host` | No | API base URL. Defaults to the origin the script was loaded from. Needed only when the script is hosted somewhere other than your WireLog server. |
+| `data-consent` | No | `"true"` to require `optIn()` before any tracking |
+| `data-auto` | No | `"false"` to disable automatic `page_view` on load |
+| `data-spa` | No | SPA navigation tracking. On by default. Set to `"false"` to disable. |
+| `data-env` | No | Choice result environment. Defaults to `production`. |
+| `data-choice-seed` | No | Stable choice assignment seed, usually your project ID. Defaults to the API key. |
+
+---
+
+## Automatic behavior
+
+- Tracks `page_view` on page load (unless `data-auto="false"`)
+- SPA mode (on by default) intercepts `pushState`, `replaceState`, and `popstate` to fire `page_view` on navigation. Disable with `data-spa="false"`.
+- Auto-injects event context on all tracked events: `url`, `language`, `timezone`
+- Marks tracked events as `clientOriginated: true`
+- Auto-captured `page_view` properties include: `url`, `previous_url`, `referrer`, `title`, `referring_domain`, viewport/screen size, attribution params (`utm_*`, `gclid`, `fbclid`)
+- `url` leaves out the fragment (`#...`), unless it is a route such as `#/settings`. It keeps query parameters, so don't load the script on pages with secrets in their address, such as `/reset?token=...`
+
+---
+
+## Batching and delivery
+
+- Events queue locally, flush on **10 events** or every **2 seconds**
+- Uses `navigator.sendBeacon` for reliable delivery on page close; falls back to XHR if `sendBeacon` returns `false`
+- Flushes on `visibilitychange` (hidden) and `pagehide`
+
+---
+
+## Identity management
+
+| Storage | Key | Persistence |
+|---|---|---|
+| `device_id` | `wl_did` in localStorage | Permanent until `reset()` or `optOut()` |
+| `session_id` | `wl_sid` in sessionStorage | Reused in-tab, regenerated after 30 minutes of inactivity |
+| `user_id` | `wl_uid` in localStorage | Set via `identify()`, cleared via `reset()` or `optOut()` |
+| Consent | `wl_consent` in localStorage | `"1"` after `optIn()`, `"0"` after `optOut()` |
+
+These are read again before every event, so signing out or opting out in one tab, or in the [TypeScript client](/tracking/typescript-client), applies to all of them.
+
+---
+
+## Queue
+
+- Capped at **500 events**
+- On overflow, oldest events are dropped (FIFO eviction)
+
+---
+
+## API reference
+
+Available as `window.wirelog` and `window.wl`.
+
+### wl.track(eventType, eventProps?, userProps?)
+
+Track a custom event.
+
+```js
+wl.track("button_click", { button: "signup" });
+
+wl.track("purchase", { amount: 49.99, plan: "pro" }, { plan: "pro" });
+```
+
+### wl.identify(userId, userProps?, userPropOps?)
+
+Set the user ID, persist it in localStorage, and send a `POST /identify` call.
+
+```js
+wl.identify("alice@example.com", { plan: "pro" });
+
+wl.identify("alice@example.com", null, {
+  $set: { plan: "enterprise" },
+  $set_once: { signup_source: "organic" },
+  $add: { login_count: 1 },
+  $unset: ["legacy_flag"]
+});
+```
+
+The user ID is attached to all subsequent `track()` calls until `reset()`.
+
+### wl.reset()
+
+Clear identity state. Use on logout.
+
+```js
+wl.reset();
+```
+
+Removes `user_id`, `device_id`, and `session_id`. Generates a new `device_id`.
+
+### wl.optIn()
+
+Enable tracking and persist consent in localStorage (`wl_consent`).
+
+```js
+wl.optIn();
+```
+
+### wl.optOut()
+
+Disable tracking, on this page, in other tabs, and on later visits, until `optIn()`. Clears the event queue and all stored identifiers. It works with and without `data-consent`.
+
+```js
+wl.optOut();
+```
+
+### wl.flush()
+
+Manually flush the event queue.
+
+```js
+wl.flush();
+```
+
+### Choices
+
+`choice()` resolves synchronously, then records the exposure through the normal
+async event queue. Call `identify()` first for user-level experiments, or
+`visitor()` for anonymous device-level tests. While the visitor hasn't consented,
+or after they sign out, it returns the first variant or your `fallback`.
+
+```js
+wl.identify("u_123");
+
+const headline = wl.choice("landing_h1", [
+  { key: "welcome", value: "landing.h1.welcome" },
+  { key: "best", value: "landing.h1.best" },
+]);
+```
+
+Weighted variants use `{ key, value, weight }`. Use `assignment()` when you need
+the selected variant key in application code.
+
+For internationalized copy, keep variant `key` stable and translate the selected
+`value` after assignment. `choice_version` ignores `value`, so translation edits
+do not rebucket users while keys and weights are unchanged.
+
+Use `data-choice-seed` to preserve assignments across API key rotation:
+
+```html
+<script src="https://wirelog.example.com/public/wirelog.js"
+        data-key="pk_your_key"
+        data-choice-seed="proj_your_project_id"></script>
+```
+
+---
+
+## Consent mode
+
+Set `data-consent="true"` on the script tag. No events are tracked or queued until `optIn()` is called. Consent state persists in localStorage across page loads.
+
+```html
+<script
+  src="https://wirelog.example.com/public/wirelog.js"
+  data-key="pk_your_key"
+  data-consent="true"
+></script>
+
+<script>
+  // After user grants consent:
+  wl.optIn();
+</script>
+```

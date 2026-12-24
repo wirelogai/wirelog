@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>404 — WireLog</title>
+    {{template "head-common" .}}
+</head>
+<body class="bg-black text-terminal-green font-mono min-h-screen relative overflow-hidden">
+    <div class="absolute inset-0 opacity-30" aria-hidden="true">
+        <div class="absolute -top-24 -left-16 w-96 h-96 rounded-full blur-3xl bg-emerald-500/10"></div>
+        <div class="absolute -bottom-16 -right-16 w-80 h-80 rounded-full blur-3xl bg-cyan-400/10"></div>
+    </div>
+    <div class="absolute inset-0 opacity-20 pointer-events-none" aria-hidden="true" style="background-image: linear-gradient(rgba(0,255,136,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(0,255,136,0.12) 1px, transparent 1px); background-size: 32px 32px;"></div>
+
+    <main class="relative min-h-screen flex items-center justify-center px-4">
+        <section class="max-w-xl w-full border border-terminal-border bg-terminal-surface/90 p-8 shadow-[0_0_80px_rgba(0,255,136,0.08)]">
+            <p class="text-terminal-dim text-xs uppercase tracking-[0.3em] mb-3">Error</p>
+            <h1 class="text-5xl font-extrabold text-white leading-none">404</h1>
+            <h2 class="text-xl text-terminal-green mt-3">{{if .Title}}{{.Title}}{{else}}Page not found{{end}}</h2>
+            <p class="text-terminal-dim mt-3">{{if .Message}}{{.Message}}{{else}}The page you requested does not exist or may have moved.{{end}}</p>
+            <p class="text-terminal-dim text-sm mt-5">Path: <code class="text-terminal-green">{{if .Path}}{{.Path}}{{else}}unknown{{end}}</code></p>
+
+            <div class="mt-8 flex flex-wrap gap-3">
+                <a href="{{if .PrimaryHref}}{{.PrimaryHref}}{{else}}/dashboard{{end}}" class="inline-flex items-center border border-terminal-green text-terminal-green px-4 py-2 hover:bg-terminal-green hover:text-black transition-colors">
+                    {{if .PrimaryLabel}}{{.PrimaryLabel}}{{else}}Go to dashboard{{end}}
+                </a>
+                <a href="/" class="inline-flex items-center border border-terminal-border text-terminal-dim px-4 py-2 hover:border-terminal-green hover:text-terminal-green transition-colors">
+                    Back to home
+                </a>
+            </div>
+        </section>
+    </main>
+</body>
+</html>

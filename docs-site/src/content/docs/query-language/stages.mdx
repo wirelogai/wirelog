@@ -1,0 +1,432 @@
+---
+title: Stages
+description: Full reference for where, time ranges, aggregations, list, sort, limit, and other pipeline stages.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Stages are pipe-separated transformations applied after the source. They filter, aggregate, sort, and limit results.
+
+```
+source | stage | stage | ...
+```
+
+Stages are evaluated left-to-right. Order matters: `| where ... | last 7d | count by day` filters first, then restricts time, then aggregates.
+
+A query with a stage that its source doesn't use is refused with 400, for example `inspect * | where ...`, `funnel a -> b | count`, or `page_view | list | count`. The error says what works. Only `where` can be there more than once.
+
+## where
+
+Filter rows by field conditions.
+
+**Syntax:**
+
+```
+| where <field> <operator> <value>
+| where <field> <operator> <value> AND <field> <operator> <value>
+| where <field> <operator> <value> OR <field> <operator> <value>
+| where (<field> <operator> <value> OR <field> <operator> <value>) AND <field> <operator> <value>
+```
+
+**Operators:**
+
+| Operator | Description | Example |
+|---|---|---|
+| `=` | Equals | `\| where _platform = "web"` |
+| `!=` | Not equals | `\| where _browser != "Safari"` |
+| `>` | Greater than | `\| where event_properties.amount > 100` |
+| `<` | Less than | `\| where event_properties.count < 5` |
+| `>=` | Greater than or equal | `\| where event_properties.score >= 80` |
+| `<=` | Less than or equal | `\| where event_properties.duration <= 30` |
+| `contains` | Substring match | `\| where event_properties.page contains "/blog"` |
+| `not contains` | No substring match | `\| where event_properties.url not contains "test"` |
+| `~` | Regex match | `\| where event_properties.page ~ "^/docs/.*"` |
+| `!~` | Regex not match | `\| where _browser !~ "bot"` |
+| `in` | Value in list | `\| where _platform in ("web", "android")` or `\| where _path in ["/", "/pricing"]` |
+| `not in` | Value not in list | `\| where _browser not in ("Safari", "IE")` or `\| where _path not in ["/admin", "/internal"]` |
+| `exists` | Field is present and non-empty | `\| where event_properties.referrer exists` |
+| `not exists` | Field is absent or empty | `\| where event_properties.error not exists` |
+
+Multiple conditions in a single `where` are combined with `AND` or `OR`. Parentheses are supported for explicit grouping, up to 32 nested groups. Multiple `| where` clauses are always AND-ed together. Boolean expressions remain inside the authenticated project's tenant scope; `OR` cannot widen a query to other projects.
+
+**Examples:**
+
+```
+# Simple equality
+signup | where _platform = "web" | last 7d | count
+
+# Numeric comparison (uses typed numeric bucket automatically)
+purchase | where event_properties.amount > 50 | last 30d | count
+
+# OR condition
+* | where _platform = "web" OR _platform = "android" | last 7d | count
+
+# Combined AND + OR (without explicit parentheses)
+* | where _platform = "web" AND _browser = "Chrome" OR _browser = "Firefox" | last 7d | count
+
+# Grouped boolean logic with parentheses
+* | where (_platform = "web" OR _platform = "android") AND _browser != "HeadlessChrome" | last 7d | count
+
+# Substring match
+page_view | where event_properties.page contains "/pricing" | last 30d | count
+
+# JSON-style IN list
+page_view | where _path in ["/","/pricing","/docs"] | last 7d | count
+
+# SQL-style IN list
+page_view | where _path in ("/","/pricing","/docs") | last 7d | count
+
+# Exists check on property maps
+* | where event_properties.error exists | last 7d | list
+
+# Profile-based filter
+* | where user.plan = "enterprise" | last 30d | count by event_type
+```
+
+<Aside type="note">
+Numeric comparisons (`>`, `<`, `>=`, `<=`) with numeric literal values automatically use the typed numeric property bucket for correctness. Non-numeric values fall back to string comparison.
+</Aside>
+
+## Time ranges
+
+Restrict the query to a time window. Without a time range, queries default to the last 7 days (event queries) or last 30 days (user queries).
+
+### Relative duration
+
+```
+| last <N><unit>
+```
+
+| Unit | Meaning | Example |
+|---|---|---|
+| `m` | Minutes | `\| last 30m` |
+| `h` | Hours | `\| last 24h` |
+| `d` | Days | `\| last 7d` |
+| `w` | Weeks | `\| last 12w` |
+
+### Absolute range
+
+```
+| from <YYYY-MM-DD> to <YYYY-MM-DD>
+| from <YYYY-MM-DDThh:mm:ss> to <YYYY-MM-DDThh:mm:ss>
+```
+
+The `from` date is inclusive, `to` is exclusive.
+
+### Shortcuts
+
+```
+| today
+| yesterday
+| this week
+| this month
+| this quarter
+| this year
+```
+
+`this week` starts on Monday. `this month` starts on the 1st. `this quarter` and `this year` start at the beginning of the current quarter/year.
+
+**Examples:**
+
+```
+# Last 24 hours
+* | last 24h | count by event_type | top 10
+
+# Specific date range
+signup | from 2026-01-01 to 2026-02-01 | count by day
+
+# This month so far
+purchase | this month | sum event_properties.amount
+
+# Today only
+* | today | count by event_type
+```
+
+## Aggregations
+
+Compute metrics over the selected data. If no aggregation stage is specified, event queries default to `| count`.
+
+### count
+
+Count rows.
+
+```
+| count
+| count by <group>, <group>, ...
+```
+
+### unique
+
+Count distinct values of a field.
+
+```
+| unique <field>
+| unique <field> by <group>, <group>, ...
+```
+
+If no field is specified, defaults to `distinct_id` (unique users) for event queries, `user_id` for users queries.
+
+### sum
+
+Sum a numeric field.
+
+```
+| sum <field>
+| sum <field> by <group>, <group>, ...
+```
+
+Field is required. Non-numeric values are ignored (NULL), not coerced to zero.
+
+### avg
+
+Average of a numeric field.
+
+```
+| avg <field>
+| avg <field> by <group>, <group>, ...
+```
+
+### min / max
+
+Minimum or maximum of a numeric field.
+
+```
+| min <field>
+| max <field>
+```
+
+### median
+
+Median (50th percentile) of a numeric field.
+
+```
+| median <field>
+| median <field> by <group>
+```
+
+### Percentiles: p90, p95, p99
+
+```
+| p90 <field>
+| p95 <field>
+| p99 <field>
+```
+
+**Examples:**
+
+```
+# Total events
+signup | last 30d | count
+
+# Unique users per week
+* | last 12w | unique distinct_id by week
+
+# Revenue by day
+purchase | last 30d | sum event_properties.amount by day
+
+# Average order value by platform
+purchase | last 30d | avg event_properties.amount by _platform
+
+# P95 response time
+api_request | last 7d | p95 event_properties.duration
+
+# Unique users by week and platform
+signup | last 12w | unique distinct_id by week, _platform
+```
+
+## latest
+
+Project event rows down to one latest value per entity before aggregating.
+
+```
+| latest <field>
+| latest <field> per <entity_field>
+```
+
+Default entity is stitched `distinct_id`. Allowed `per` fields are `distinct_id`, `user_id`, `device_id`, `session_id`, `event_properties.KEY`, `user_properties.KEY`, and `user.KEY`.
+
+Latest aggregate results use `last_value` as the breakdown column. Latest list results return `entity`, `last_value`, and `set_at`.
+
+Without an explicit time range, `latest` uses the same bounded event default as other event queries: last 7 days. Use `| last ...` or `| from ... to ...` to choose a different setter-event window.
+
+Use `latest` when the state exists only as setter/change events. If you control instrumentation and the value is durable current user state, prefer writing it as a user profile property with `identify` and querying the `users` source.
+
+**Examples:**
+
+```
+# Most common latest theme in the default event window
+theme_changed | latest event_properties.theme | count by last_value | top 10
+
+# Latest theme changes in a specific window
+theme_changed | last 30d | latest event_properties.theme | count by last_value
+
+# Account-level latest theme
+theme_changed | latest event_properties.theme per event_properties.account_id | count by last_value
+
+# Raw latest rows
+theme_changed | latest event_properties.theme | list
+
+# Numeric latest value
+purchase | latest event_properties.amount | avg last_value
+
+# Preferred current-state query when theme is stored as a profile property
+users | count by user.theme
+```
+
+## Group by
+
+The `by` keyword groups aggregation results. Used inline with aggregations (`| count by day`) or as a standalone stage (`| by _platform`) for funnel/retention breakouts.
+
+### Time granularities
+
+| Granularity | Truncation | Alias |
+|---|---|---|
+| `hour` | Start of hour | `hour` |
+| `day` | Start of day | `day` |
+| `week` | Monday of the week | `week` |
+| `month` | 1st of the month | `month` |
+| `quarter` | Start of quarter | `quarter` |
+
+### Field grouping
+
+Group by any queryable field. Combine with time granularity using commas:
+
+```
+| count by day, _platform
+| unique distinct_id by week, _browser
+| sum event_properties.amount by month, user.plan
+```
+
+## list
+
+Return raw event rows instead of aggregated results.
+
+```
+| list
+```
+
+Default columns returned: `insert_id`, `event_type`, `time`, `user_id`, `device_id`, `session_id`, `event_properties`, `user_properties`, `_ip`, `_browser`, `_browser_version`, `_os`, `_os_version`, `_device_type`, `_platform`.
+
+When `list` follows `latest`, the result uses the latest-specific schema: `entity`, `last_value`, `set_at`.
+
+The most recent events come first, and for `users` those seen last, unless you add [`sort`](#sort). Use `| limit N` to control how many rows. `list` can't be combined with an aggregation.
+
+**Examples:**
+
+```
+# Raw events for a specific type
+error | last 24h | list
+
+# Raw events from a user
+user "alice@example.com" | last 7d | list
+
+# User profiles as a list
+users | where email_domain = "example.com" | list
+```
+
+## sort
+
+Order results by a field.
+
+```
+| sort <field> desc
+| sort <field> asc
+```
+
+Default direction is `desc` if omitted. Grouped results can be sorted by the fields after `by` and by the metric's column: `count`, `unique_count` for `unique`, `total` for `sum`, `average` for `avg`, and so on. Any other field gets a 400 that names the columns. `list` can be sorted by any field; properties that hold numbers are ordered as numbers, and rows without a value come last.
+
+**Examples:**
+
+```
+# Sort by count ascending
+* | last 30d | count by event_type | sort count asc
+
+# Sort by a field
+users | list | sort last_seen desc
+
+# The largest purchases
+purchase | last 30d | list | sort event_properties.amount desc | limit 10
+```
+
+## limit / top
+
+Cap the number of result rows.
+
+```
+| limit <N>
+| top <N>
+```
+
+Both mean the same. Without `sort`, grouped results have the highest value first, so `top 10` gives the 10 highest. Results grouped by time are in order of time.
+
+Maximum value: 10,000. Both work with every source. Without either, a result with more than 10,000 rows is refused; see [Limits](/query-language/overview/#limits).
+
+**Examples:**
+
+```
+# Top 20 event types by count
+* | last 30d | count by event_type | top 20
+
+# Limit raw event listing to 50 rows
+error | last 7d | list | limit 50
+
+# Top 10 browsers by unique users
+* | last 30d | unique distinct_id by _browser | top 10
+```
+
+## Funnel/retention-specific stages
+
+### window
+
+Set how long after its first step a funnel, or after its start a path, counts. [Choice results](#choice-specific-stages) use it too.
+
+```
+| window <duration>
+```
+
+Default: 30 days for `funnel`, 1 hour for `paths`, and 7 days for choice results. Duration uses the same units as `last` (`m`, `h`, `d`, `w`).
+
+### depth
+
+Set the maximum path length. Only valid with `paths` source.
+
+```
+| depth <N>
+```
+
+Default: 5 steps. Maximum: 20.
+
+### by (standalone)
+
+Breakout dimension for funnel or retention results. For paths, `| by <field>` changes the path node label from `event_type` to the specified field value.
+
+```
+| by <field>
+| by <field>, <field>
+```
+
+**Examples:**
+
+```
+# Funnel with 7-day window, broken out by platform
+funnel signup -> activate -> purchase | last 30d | window 7d | by _platform
+
+# Path flow labeled by URL path instead of event_type
+paths from page_view | last 30d | by _path
+
+# Paths with 8-step depth
+paths from signup | last 30d | depth 8
+```
+
+## Choice-specific stages
+
+```text
+| results <conversion_event>
+| window <duration>
+| unit <user_id|device_id|session_id>
+```
+
+`results` returns a machine-readable choice packet with variants, comparisons,
+diagnostics, warnings, decision status, method, and generation time. `window`
+sets the conversion attribution window. `unit` filters exposures to the
+assignment unit used by `choice()`.

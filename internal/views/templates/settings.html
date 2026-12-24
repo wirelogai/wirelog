@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Instance settings — WireLog</title>
+    {{template "head-common" .}}
+</head>
+<body class="bg-black text-terminal-green font-mono min-h-screen">
+    <div class="min-h-screen lg:flex">
+        {{template "app-sidebar" .}}
+
+        <main class="flex-1 min-w-0">
+            <div class="p-5 lg:p-6 mx-auto max-w-6xl">
+                <header class="mb-6 pb-5 border-b border-terminal-border">
+                    <h1 class="text-2xl font-bold text-white">Instance settings</h1>
+                </header>
+
+                {{if .UntrustedProxy}}
+                <section id="untrusted-proxy" role="status" class="border border-terminal-warn p-6 mb-6 text-sm">
+                    <h2 class="text-terminal-warn">A proxy is not trusted yet</h2>
+                    <p class="text-terminal-dim mt-2">{{.UntrustedProxy}} sends <code>X-Forwarded-For</code>, but WireLog does not trust it, so everyone behind it counts as one address. Do you run a reverse proxy there? Then set <code>WIRELOG_TRUSTED_PROXIES</code> to its address and restart. If not, ignore this: any caller can send that header.</p>
+                </section>
+                {{end}}
+
+                {{if not .RestoredAt.IsZero}}
+                <section id="restored" role="status" class="border border-terminal-warn p-6 mb-6 text-sm">
+                    <h2 class="text-terminal-warn">Restored from a backup {{timeAgo .RestoredAt}}</h2>
+                    <p class="text-terminal-dim mt-2">What you took away after that backup was made is back: revoked keys and tokens work again, a replaced admin or secret key is the old one, and deleted projects exist. Take them away again. This note goes after 30 days.</p>
+                </section>
+                {{end}}
+
+                <section id="instance-admin-key" class="border border-terminal-border p-6 mb-6">
+                    <h2 class="text-white">Admin key</h2>
+                    <p class="text-terminal-dim text-sm mt-2 mb-4">Lets the CLI and scripts create, list, and delete projects. Treat it like the admin password. A new password does not replace it.</p>
+                    <div class="flex flex-wrap items-center gap-3 text-sm">
+                        {{if .AdminKey.Prefix}}
+                        <code id="admin-key-current">{{.AdminKey.Prefix}}…</code>
+                        <span id="admin-key-dates" class="text-terminal-dim">created {{timeAgo .AdminKey.CreatedAt}}, {{if .AdminKey.LastUsedAt.IsZero}}never used{{else}}last used {{timeAgo .AdminKey.LastUsedAt}}{{end}}</span>
+                        <button type="button" onclick="rotateAdminKey(this, 'Replace the current key?')" class="border border-terminal-warn text-terminal-warn px-3 py-1 text-sm hover:bg-terminal-warn hover:text-black transition-colors">Rotate</button>
+                        {{else}}
+                        <span id="admin-key-current" class="text-terminal-dim">No admin key yet.</span>
+                        <button type="button" onclick="rotateAdminKey(this)" class="border border-terminal-green text-terminal-green px-3 py-1 text-sm hover:bg-terminal-green hover:text-black transition-colors">Create admin key</button>
+                        {{end}}
+                    </div>
+                    <div id="admin-key-error" role="alert" class="hidden mt-3 text-terminal-warn text-sm"></div>
+                    <div id="admin-key-result" aria-live="polite" class="hidden mt-4 border border-terminal-green p-4 text-sm">
+                        <p class="text-terminal-dim mb-3">Copy the key now. It is not stored and cannot be shown again.</p>
+                        <code id="admin-key-value" class="block break-all mb-3"></code>
+                        <div class="flex flex-wrap gap-2">
+                            <button type="button" onclick="copyText(document.getElementById('admin-key-value').textContent, this)" class="border border-terminal-green text-terminal-green px-3 py-1 hover:bg-terminal-green hover:text-black transition-colors">Copy key</button>
+                            <button type="button" onclick="copyText(adminInstructions(), this)" class="border border-terminal-border text-terminal-dim px-3 py-1 hover:text-terminal-green hover:border-terminal-green transition-colors">Copy agent instructions</button>
+                        </div>
+                    </div>
+                </section>
+
+                <section id="instance-backups" class="border border-terminal-border p-6 mb-6">
+                    <h2 class="text-white">Backups</h2>
+                    {{with .Backup}}
+                    {{if eq .State "disabled"}}
+                    <p class="text-terminal-warn text-sm mt-2">Backups are off. This server's data exists only on its own disk. To turn them on, set WIRELOG_BUCKET_URL, WIRELOG_BUCKET_KEY_ID, and WIRELOG_BUCKET_SECRET, then restart.</p>
+                    {{else}}
+                    {{if eq .State "failing"}}<p role="status" class="text-terminal-warn text-sm mt-2 break-words">Backups are not working: {{.Error}}. WireLog keeps trying.</p>{{end}}
+                    {{if eq .State "late"}}<p role="status" class="text-terminal-warn text-sm mt-2">The newest backup is older than it should be.</p>{{end}}
+                    {{if .ErasuresWaiting}}<p id="erasures-waiting" role="status" class="text-terminal-warn text-sm mt-2">{{.ErasuresWaiting}} user {{if eq .ErasuresWaiting 1}}erasure is{{else}}erasures are{{end}} not in the bucket yet. Restoring a backup now would bring {{if eq .ErasuresWaiting 1}}that user{{else}}those users{{end}} back. WireLog keeps trying.</p>{{end}}
+                    <dl class="grid sm:grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm mt-3 mb-4">
+                        <dt class="text-terminal-dim">Last good backup</dt>
+                        <dd class="{{if .LastSuccess.IsZero}}text-terminal-warn{{end}}">{{if .LastSuccess.IsZero}}No backup has finished yet{{else}}{{timeAgo .LastSuccess}} ({{.LastSuccess.UTC.Format "2006-01-02 15:04"}} UTC){{end}}</dd>
+                        <dt class="text-terminal-dim">Next backup</dt>
+                        <dd>{{if .Running}}Backing up now{{else if .NextAt.IsZero}}When the bucket can be used{{else}}{{timeUntil .NextAt}} ({{.NextAt.UTC.Format "2006-01-02 15:04"}} UTC){{end}}</dd>
+                        <dt class="text-terminal-dim">Stored in</dt>
+                        <dd class="break-all">{{.Bucket}}</dd>
+                    </dl>
+                    <button type="button" id="backup-now" onclick="backUpNow(this)" {{if .Running}}disabled{{end}} class="border border-terminal-green text-terminal-green px-3 py-1 text-sm hover:bg-terminal-green hover:text-black transition-colors disabled:opacity-50">{{if .Running}}Backing up…{{else}}Back up now{{end}}</button>
+                    <div id="backup-error" role="alert" class="hidden mt-3 text-terminal-warn text-sm"></div>
+                    {{end}}
+                    {{end}}
+                </section>
+            </div>
+        </main>
+    </div>
+
+    {{template "app-script" .}}
+    <script>
+    function rotateAdminKey(btn, question) {
+        if (question && !confirmed(btn, question)) return;
+        btn.disabled = true;
+        showError('admin-key-error', null);
+        api('POST', '/api/instance/admin-key').then(data => {
+            document.getElementById('admin-key-value').textContent = data.admin_key;
+            document.getElementById('admin-key-result').classList.remove('hidden');
+            document.getElementById('admin-key-current').textContent = data.admin_key.slice(0, 12) + '…';
+            document.getElementById('admin-key-dates')?.remove();
+            btn.remove();
+        }).catch(err => {
+            showError('admin-key-error', err);
+            btn.disabled = false;
+        });
+    }
+
+    function backUpNow(btn) {
+        btn.disabled = true;
+        btn.textContent = 'Backing up…';
+        showError('backup-error', null);
+        api('POST', '/api/instance/backup').then(waitForBackup).catch(err => {
+            showError('backup-error', err);
+            btn.textContent = 'Back up now';
+            btn.disabled = false;
+        });
+    }
+
+    // A large backup takes minutes. The page is loaded again for the result.
+    function waitForBackup() {
+        setTimeout(() => api('GET', '/api/instance/backup').then(status => {
+            if (status.running) waitForBackup();
+            else location.reload();
+        }).catch(waitForBackup), 1500);
+    }
+    {{if .Backup.Running}}waitForBackup();{{end}}
+
+    function adminInstructions() {
+        return `## WireLog Admin API
+
+**IMPORTANT: the admin key (ak_) below can manage every project on this WireLog server. Keep it out of client-side code, version control, and shared text.**
+
+Base URL: {{.BaseURL}}
+Auth: X-API-Key: ${document.getElementById('admin-key-value').textContent}
+Content-Type: application/json
+
+#### List all projects
+GET /api/admin/projects
+
+#### Create a project
+POST /api/admin/projects
+Body: {"name": "My New Project"}
+Returns its public_key (pk_) and secret_key (sk_). The secret key is shown only here, so store it securely.
+
+#### Rotate a project's secret key
+POST /api/admin/projects/{projectID}/rotate-secret-key
+Returns the new secret_key once. The public key does not change.
+
+#### Replace a project's public key
+POST /api/admin/projects/{projectID}/rotate-public-key
+Returns the new public_key. Sites that use the old one stop sending events at once.
+
+#### Delete a project and its data
+DELETE /api/admin/projects/{projectID}
+Body: {"project_name":"My Project","project_name_confirm":"My Project"}
+
+#### Back up now
+POST /api/admin/backup starts a backup and returns at once.
+GET /api/admin/backup returns its state. It is done when "running" is false.
+
+Documentation for this server's version: {{.BaseURL}}/public/llms.txt`;
+    }
+    </script>
+</body>
+</html>

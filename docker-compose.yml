@@ -1,0 +1,21 @@
+# ClickHouse for local development. To run WireLog itself, see compose.example.yml.
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.74.6@sha256:c6b206e985659854706fa3b3f2d2c65811f0992401e759b409c569f2ac01715a
+    # It has no password, so only this computer may reach it.
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+    environment:
+      # Otherwise the image rewrites the file below.
+      CLICKHOUSE_SKIP_USER_SETUP: 1
+    volumes:
+      - ch_data:/var/lib/clickhouse
+      - ./clickhouse-users.xml:/etc/clickhouse-server/users.d/default-user.xml:ro
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
+volumes:
+  ch_data:
