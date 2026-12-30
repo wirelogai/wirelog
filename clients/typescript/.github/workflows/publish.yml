@@ -17,9 +17,7 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          registry-url: "https://registry.npmjs.org"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # npm trusts this workflow by its repository and file name, so no token is stored.
       - run: pnpm publish --provenance --access public --ignore-scripts --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

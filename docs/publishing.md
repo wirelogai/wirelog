@@ -143,9 +143,11 @@ gh run list --repo wirelogai/wirelog-typescript --workflow "Publish to npm" --li
 pnpm view wirelog version
 ```
 
-The public tag starts the copy's npm workflow, which publishes with provenance and
-needs the repository secret `NPM_TOKEN`. If it can't be used, `./publish.sh` in a
-clone of `wirelog-typescript` does the same as the Python one above.
+The public tag starts the copy's npm workflow, which publishes with provenance. npm
+trusts it by its repository and the file name `publish.yml` (the package's settings,
+under Trusted Publisher, with `npm publish` allowed), so no token is stored. If it
+can't be used, `./publish.sh` in a clone of `wirelog-typescript` does the same as the
+Python one above.
 
 ## CLI
 
