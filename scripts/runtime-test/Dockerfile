@@ -2,7 +2,7 @@
 #
 # MinIO no longer publishes images or binaries, so it is built from the Go
 # module proxy at a pinned commit that the Go checksum database verifies.
-FROM clickhouse/clickhouse-server:26.8.74.6@sha256:c6b206e985659854706fa3b3f2d2c65811f0992401e759b409c569f2ac01715a AS clickhouse
+FROM clickhouse/clickhouse-server:26.8.77.10@sha256:e00b541a7be72cdde2c25f683531b199cc595406ddb3439752659d488c0084be AS clickhouse
 
 FROM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS minio-build
 RUN CGO_ENABLED=0 go install -trimpath -ldflags='-s -w' github.com/minio/minio@v0.0.0-20260212201848-7aac2a2c5b7c
