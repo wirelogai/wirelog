@@ -3,7 +3,7 @@
 # Everything lives in /data. See compose.example.yml for the settings.
 
 # Pinned by digest, so that a rebuild cannot change the database version.
-FROM clickhouse/clickhouse-server:26.8.74.6@sha256:c6b206e985659854706fa3b3f2d2c65811f0992401e759b409c569f2ac01715a AS clickhouse
+FROM clickhouse/clickhouse-server:26.8.77.10@sha256:e00b541a7be72cdde2c25f683531b199cc595406ddb3439752659d488c0084be AS clickhouse
 
 FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
 WORKDIR /src
@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     && mkdir -p /out/data
 
 # ClickHouse carries the licences of everything it was built from. Many are the same text.
-FROM --platform=$BUILDPLATFORM clickhouse/clickhouse-server:26.8.74.6@sha256:c6b206e985659854706fa3b3f2d2c65811f0992401e759b409c569f2ac01715a AS clickhouse-notices
+FROM --platform=$BUILDPLATFORM clickhouse/clickhouse-server:26.8.77.10@sha256:e00b541a7be72cdde2c25f683531b199cc595406ddb3439752659d488c0084be AS clickhouse-notices
 RUN clickhouse local --query "SELECT arrayStringConcat(arraySort(groupUniqArray(library_name || ' (' || license_type || ')')), ', ') \
     || '\n\n' || license_text || '\n\n' || repeat('=', 80) || '\n' FROM system.licenses GROUP BY license_text ORDER BY min(library_name) \
     FORMAT TSVRaw" > /CLICKHOUSE_NOTICES.txt && grep -q 'Apache License' /CLICKHOUSE_NOTICES.txt
