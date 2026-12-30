@@ -200,8 +200,9 @@ scripts/mirror-public.sh examples
 scripts/mirror-public.sh --push --approve <examples-sha256> examples
 ```
 
-The workflow of `wirelog-docs` builds its `main` branch and keeps the result as the artifact
-`docs-site`. It deploys nothing: put that build on docs.wirelog.ai yourself.
+Cloudflare Pages builds the `main` branch of `wirelog-docs` and puts it on
+docs.wirelog.ai. Its result is a check on the commit. The repository's own workflow
+builds the same branch and keeps the result as the artifact `docs-site`.
 
 ## Browser SDK and server
 

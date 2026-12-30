@@ -12,9 +12,17 @@ updates:
   - package-ecosystem: docker
     directories: [/, /scripts/runtime-test]
     schedule: { interval: weekly }
+    # Only fixes for the long-term release in use. A move to the next one is a decision:
+    # it changes the format of the stored data.
+    ignore:
+      - dependency-name: clickhouse/clickhouse-server
+        update-types: [version-update:semver-major, version-update:semver-minor]
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      - dependency-name: clickhouse/clickhouse-server
+        update-types: [version-update:semver-major, version-update:semver-minor]
   # Also the workflows that the released copies run.
   - package-ecosystem: github-actions
     directories: [/, /clients/python/.github/workflows, /clients/typescript/.github/workflows, /tools/cli/.github/workflows, /docs-site/.github/workflows]
