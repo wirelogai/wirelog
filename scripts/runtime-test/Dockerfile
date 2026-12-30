@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 go build -o /s3ctl ./scripts/runtime-test/s3ctl
 
 # The bucket for the end-to-end script.
-FROM busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 AS store
+FROM busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5 AS store
 COPY --from=minio-build /go/bin/minio /usr/bin/minio
 COPY --from=s3ctl-build /s3ctl /usr/bin/s3ctl
 
