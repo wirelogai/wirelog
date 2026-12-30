@@ -1258,7 +1258,7 @@ func buildSessionsSubquery(sessionFields map[string]struct{}, includeIdentity bo
 
 	// sessions_agg is AggregatingMergeTree ordered by (project_id, session_id).
 	// GROUP BY with *Merge already folds unmerged parts identically to FINAL,
-	// and omitting FINAL lets optimize_aggregation_in_order stream in O(1) memory.
+	// which would fold them once more.
 	sql := fmt.Sprintf(`SELECT
 	%s
 FROM sessions_agg AS sa

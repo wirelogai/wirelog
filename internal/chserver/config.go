@@ -372,7 +372,6 @@ var usersTemplate = template.Must(template.New("users.xml").Funcs(templateFuncs)
       <!-- The default is one per core, so memory use would grow with the host. -->
       <max_threads>{{x .QueryThreads}}</max_threads>
       <max_final_threads>{{x .QueryFinalThreads}}</max_final_threads>
-      <optimize_aggregation_in_order>1</optimize_aggregation_in_order>
       <backup_threads>{{x .BackupThreads}}</backup_threads>
       <restore_threads>{{x .RestoreThreads}}</restore_threads>
       <max_download_threads>{{x .DownloadThreads}}</max_download_threads>
@@ -401,9 +400,8 @@ var usersTemplate = template.Must(template.New("users.xml").Funcs(templateFuncs)
       <max_threads>{{x .QueryThreads}}</max_threads>
       <max_final_threads>{{x .QueryFinalThreads}}</max_final_threads>
       <max_block_size>{{x .DefaultMaxBlockSize}}</max_block_size>
-      <!-- Stream aggregations whose GROUP BY matches the table ORDER BY (e.g. sessions_agg). -->
-      <optimize_aggregation_in_order>1</optimize_aggregation_in_order>
-      <!-- Spill large GROUP BY, ORDER BY, and JOIN states to tmp_path before hitting the memory cap. -->
+      <!-- Spill large GROUP BY, ORDER BY, and JOIN states to tmp_path before hitting the memory cap.
+           optimize_aggregation_in_order would keep a GROUP BY from doing so. -->
       <group_by_two_level_threshold_bytes>{{x .TwoLevelGroupByBytes}}</group_by_two_level_threshold_bytes>
       <max_bytes_before_external_group_by>{{x .ExternalGroupByBytes}}</max_bytes_before_external_group_by>
       <max_bytes_before_external_sort>{{x .ExternalSortBytes}}</max_bytes_before_external_sort>

@@ -167,6 +167,23 @@ func TestQueriesTogetherHaveLimits(t *testing.T) {
 	assert.Regexp(t, `Max core file size +0 `, string(limits))
 }
 
+// A group for nearly every row needs more memory than one query may use, also when
+// the first column of the group is the one that the table is sorted by.
+func TestLargeGroupsMoveToTheDisk(t *testing.T) {
+	s := start(t, &Config{})
+	admin, query := connect(t, s.MainDSN()), connect(t, s.QueryDSN())
+	ctx := t.Context()
+	require.NoError(t, admin.Exec(ctx, "CREATE TABLE t (project UInt8, kind String, id UInt64, user String) ENGINE = MergeTree ORDER BY (project, kind, id)"))
+	require.NoError(t, admin.Exec(ctx, "INSERT INTO t SELECT 1, ['view', 'signup'][1 + number % 2], number, 'user-' || toString(cityHash64(number)) FROM numbers(5000000)"))
+	for _, group := range []string{"kind, user", "project, user", "user"} {
+		var groups, rows uint64
+		err := query.QueryRow(ctx, "SELECT count(), sum(n) FROM (SELECT "+group+", count() AS n FROM t WHERE project = 1 GROUP BY "+group+")").Scan(&groups, &rows)
+		require.NoError(t, err, group)
+		assert.EqualValues(t, 5_000_000, groups, group)
+		assert.EqualValues(t, 5_000_000, rows, group)
+	}
+}
+
 // The insert needs about 700 of the 1024 MB, but allocates and frees far more.
 func TestFreedMemoryDoesNotCountAgainstTheLimit(t *testing.T) {
 	s := start(t, &Config{})

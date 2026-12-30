@@ -146,7 +146,6 @@ func TestWriteConfigScalesByMemory(t *testing.T) {
 				"<max_threads>1</max_threads>",
 				"<max_final_threads>1</max_final_threads>",
 				"<max_block_size>8192</max_block_size>",
-				"<optimize_aggregation_in_order>1</optimize_aggregation_in_order>",
 				"<join_algorithm>direct,grace_hash,hash</join_algorithm>",
 				"<enable_materialized_cte>1</enable_materialized_cte>",
 				"<max_bytes_before_external_group_by>33554432</max_bytes_before_external_group_by>",
