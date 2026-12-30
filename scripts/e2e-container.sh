@@ -11,22 +11,26 @@
 #
 #   scripts/e2e-container.sh [scenario...]     default: all
 #   JOBS=6 KEEP=1 SKIP_BUILD=1                 optional
+#   IMAGE_NAME=wlrt-mine                       optional, for two checkouts at once
 set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
 JOBS="${JOBS:-6}"
 RUN="wle2e-$$"
 OUT="$(mktemp -d -t wle2e.XXXXXX)"
-IMAGE=wlrt-one:test
-REAL_IMAGE=wlrt-one:prod
+IMAGE="${IMAGE_NAME:-wlrt-one}:test"
+REAL_IMAGE="${IMAGE_NAME:-wlrt-one}:prod"
 STORE_IMAGE=wlrt-store
 BUSYBOX=busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+NGINX=nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+CADDY=caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 KEY=KEYIDSENTINEL
 SECRET=SECRETSENTINEL
 PASSWORD=ADMINSENTINEL1
 
 SCENARIOS="api_round_trip api_erased_after_backup kill_upload kill_backup kill_restore two_together
-  old_returns clickhouse_killed secrets first_start_killed low_disk ingest_during_backup"
+  old_returns clickhouse_killed secrets first_start_killed low_disk ingest_during_backup
+  behind_proxy"
 
 cleanup() {
   [[ "${KEEP:-0}" == 1 ]] && { echo "kept: containers with label run=$RUN, logs in $OUT"; return; }
@@ -354,6 +358,48 @@ first_start_killed() { # at any moment of a first start, the next one must work
     generate "b$delay" "rows=100"
     docker rm -f "$RUN-$S-a$delay" "$RUN-$S-b$delay" >/dev/null
   done
+}
+
+behind_proxy() { # with the very lines that docs/deployment.md gives
+  local proxy path key="X-API-Key: pk_00000000-0000-0000-0000-000000000001"
+  recipe() { # LANGUAGE: that block of the guide, for a WireLog on this network
+    awk -v want="\`\`\`$1" '$0 == "```" { on = 0 } on { print } $0 == want { on = !done; done = 1 }' docs/deployment.md |
+      sed "s/127\.0\.0\.1:3001/$RUN-$S-a:3001/"
+  }
+  { echo 'events {} http { server { listen 80;'; recipe nginx; echo 'location / { return 404; } } }'; } >"$OUT/nginx.conf"
+  { echo ':80 {'; recipe caddyfile; echo 'respond 404'; echo '}'; } >"$OUT/Caddyfile"
+  has :3001/ <"$OUT/nginx.conf" || fail "the guide has no lines for nginx"
+  has :3001 <"$OUT/Caddyfile" || fail "the guide has no lines for Caddy"
+  for path in README.md docs/deployment.md; do # what the recipes need, in each command that starts WireLog
+    [[ "$(grep -c '^docker run -d --name wirelog' "$path")" == "$(grep -c -- '-p 127.0.0.1:3001:3001' "$path")" ]] || fail "$path starts WireLog without port 3001"
+  done
+  volume v
+  bare a v -e WIRELOG_TRUSTED_PROXIES=private
+  ready a
+  docker create --name "$RUN-$S-nginx" --label "run=$RUN" --network "$RUN" -p 127.0.0.1::80 "$NGINX" >/dev/null || fail nginx
+  docker cp -q "$OUT/nginx.conf" "$RUN-$S-nginx:/etc/nginx/nginx.conf"
+  docker create --name "$RUN-$S-caddy" --label "run=$RUN" --network "$RUN" -p 127.0.0.1::80 "$CADDY" >/dev/null || fail caddy
+  docker cp -q "$OUT/Caddyfile" "$RUN-$S-caddy:/etc/caddy/Caddyfile"
+  for proxy in nginx caddy; do
+    docker start "$RUN-$S-$proxy" >/dev/null
+    local port site _
+    port="$(docker port "$RUN-$S-$proxy" 80/tcp | head -1)"
+    site="http://127.0.0.1:${port##*:}/wl"
+    for _ in $(seq 100); do [[ "$(curl -sS -m 5 "$site/healthz" 2>/dev/null)" == ok ]] && break; sleep 0.1; done
+    [[ "$(curl -sS -m 5 "$site/healthz")" == ok ]] || { docker logs "$RUN-$S-$proxy" 2>&1 | tail -5; fail "$proxy does not reach WireLog"; }
+    curl -sS "$site/wirelog.js" | has sendBeacon || fail "$proxy: no script"
+    for path in login dashboard settings readyz query api/projects test/query public/dashboard.js; do
+      [[ "$(curl -sS -o /dev/null -w '%{http_code}' "$site/$path")" == 404 ]] || fail "$proxy shows /$path"
+    done
+    [[ "$(curl -sS "$site/track" -H "$key" -H 'X-Forwarded-For: 6.6.6.6' -H 'CF-IPCity: Forged' \
+      -d "{\"event_type\":\"$proxy\",\"origin\":\"client\"}")" == '{"accepted":1}' ]] || fail "$proxy: event refused"
+  done
+  sleep 2
+  # The address is the one that connected to the proxy: not the proxy's, and not what the visitor claims.
+  local gateway
+  gateway="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$RUN")"
+  [[ "$(sql a "SELECT concat(event_type, ' ', _ip, ' ', _geo_city) FROM events WHERE event_type IN ('nginx', 'caddy') ORDER BY event_type")" == \
+    "[\"caddy $gateway \",\"nginx $gateway \"]" ]] || fail "stored: $(sql a "SELECT concat(event_type, ' ', _ip, ' ', _geo_city) FROM events ORDER BY event_type"), not $gateway"
 }
 
 low_disk() {

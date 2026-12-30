@@ -36,7 +36,8 @@ echo "$WIRELOG_ADMIN_PASSWORD"
 docker run -d --name wirelog --restart unless-stopped --stop-timeout 60 \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   --log-opt max-size=10m --log-opt max-file=3 \
-  -p 127.0.0.1:3000:3000 -v wirelog:/data -e WIRELOG_ADMIN_PASSWORD wirelog
+  -p 127.0.0.1:3000:3000 -p 127.0.0.1:3001:3001 -v wirelog:/data \
+  -e WIRELOG_ADMIN_PASSWORD -e WIRELOG_TRUSTED_PROXIES=private wirelog
 ```
 
 Keep the restart policy. When ClickHouse crashes, WireLog stops as a whole, and only Docker starts it again.
@@ -64,9 +65,11 @@ Settings are environment variables. WireLog refuses to start when one is wrong, 
 | `WIRELOG_BACKUP_INTERVAL` | `6h` | From `5m` to `168h` |
 | `WIRELOG_BACKUP_RETAIN_DAYS` | `30` | How long backups are kept, up to `36500`. With a short interval less: at most 200,000 backups, which is 694 days at `5m` |
 | `WIRELOG_CLICKHOUSE_MEMORY_MB` | `2048` | Ceiling for ClickHouse's memory. At least 512 |
-| `WIRELOG_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | Networks whose forwarding headers are believed. Replaces the default. See [below](#behind-a-reverse-proxy) |
+| `WIRELOG_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | Networks whose forwarding headers are believed; `private` stands for every peer with a private address. Replaces the default. See [below](#wirelog_trusted_proxies) |
+| `WIRELOG_VISITOR_LOCATION` | (empty) | `cloudflare` stores where visitors are, as Cloudflare tells it. See [below](#behind-cloudflare) |
+| `WIRELOG_EVENTS_PORT` | `3001` | The port that takes events only, and may face the internet. `0` turns it off |
 | `WIRELOG_DATA_DIR` | `/data` | Holds both databases. Must be writable by uid 65532 in the container |
-| `PORT`, `HOST` | `3000`, `0.0.0.0` | Where the server listens |
+| `PORT`, `HOST` | `3000`, `0.0.0.0` | Where the server listens. Keep this port private |
 | `BUFFER_MAX_SIZE`, `BUFFER_FLUSH_MS` | `1000`, `1000` | Events are stored in batches of this size, or after this many milliseconds |
 | `CLICKHOUSE_URL` | (empty) | A separate ClickHouse server, for development only. Turns backups off |
 
@@ -82,77 +85,76 @@ Backups and restores need far less than the default. Restoring 24 million events
 
 Keep `stop_grace_period: 60s`. On a stop WireLog finishes open requests, stores buffered events, closes both databases, and lets go of the bucket. That usually takes under 5 seconds and at most 50. A request that takes longer than 10 seconds to finish is cut off without an answer. Docker's default of 10 seconds can cut the stop short. After a kill or a crash, the databases recover on the next start, and up to one second of accepted events is lost.
 
-## Behind a Reverse Proxy
+## Connecting a Website
 
-Only three paths need to be public: `/track`, `/identify`, and `/public/wirelog.js`. Keep the rest, including sign-in, on your own network. This nginx server exposes nothing else:
+WireLog listens on two ports:
+
+| Port | Serves | Who may reach it |
+|---|---|---|
+| `3000` | Everything: sign-in, pages, queries, the API, and events | You and your servers |
+| `3001` | `/track`, `/identify`, `/wirelog.js` (also as `/public/wirelog.js`), and `/healthz`. The rest is `404` | Everyone |
+
+Send a path of your own site, such as `/wl/`, to port 3001:
 
 ```nginx
-server {
-    listen 443 ssl;
-    server_name events.example.com;
+# nginx. The slash at the end of proxy_pass matters: it takes /wl off.
+location ^~ /wl/ {
+    proxy_pass http://127.0.0.1:3001/;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Cookie "";   # WireLog has no use for your site's cookies
+}
+```
 
-    ssl_certificate     /etc/letsencrypt/live/events.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/events.example.com/privkey.pem;
-
-    # At least the largest max_request_bytes policy.
-    client_max_body_size 5m;
-
-    location ~ ^/(track|identify|public/wirelog\.js)$ {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_set_header Host              $host;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-
-        # WireLog takes a visitor's place from these headers, and without Cloudflare
-        # in front, anyone could send them. Keep these lines unless you followed
-        # "Behind Cloudflare" below.
-        proxy_set_header CF-IPCity      "";
-        proxy_set_header CF-IPCountry   "";
-        proxy_set_header CF-IPContinent "";
-        proxy_set_header CF-IPLongitude "";
-        proxy_set_header CF-IPLatitude  "";
-        proxy_set_header CF-Region      "";
-        proxy_set_header CF-Region-Code "";
-        proxy_set_header CF-Metro-Code  "";
-        proxy_set_header CF-Postal-Code "";
-        proxy_set_header CF-Timezone    "";
-    }
-
-    location / {
-        return 404;
+```caddyfile
+# Caddy
+handle_path /wl/* {
+    reverse_proxy 127.0.0.1:3001 {
+        header_up -Cookie
     }
 }
 ```
 
-Load the script from there: `<script src="https://events.example.com/public/wirelog.js" data-key="pk_..."></script>`. It sends events to the address it was loaded from.
+If the proxy is a container on WireLog's network, use `wirelog:3001` and publish no port for it. Set `WIRELOG_TRUSTED_PROXIES: private`, so that WireLog [tells visitors apart](#wirelog_trusted_proxies). Then load the script from that path. It sends events back to where it came from:
 
-To reach the web UI, use a VPN, or a tunnel: `ssh -L 3000:127.0.0.1:3000 server`, then `http://localhost:3000`. Programs on other machines that query need `/query` as well, and the CLI needs `/api/`; expose them on a private address, or add them to the list above. Both require a secret key.
+```html
+<script src="https://example.com/wl/wirelog.js" data-key="pk_..."></script>
+```
+
+With the npm package, give the same address: `wl.init({ apiKey: "pk_...", host: "https://example.com/wl" })`. Enter it once as **Address for browsers** on a project's Setup page, and every example there is ready to paste.
+
+To check it, `https://example.com/wl/healthz` answers `ok`, and `https://example.com/wl/login` answers `404`.
+
+**Or use a name of its own**, such as `events.example.com`: for several sites, for a site without a proxy, or with a Cloudflare Tunnel. Send the whole name to port 3001, and load `https://events.example.com/wirelog.js`. A path on your own site is better when you can have it: browsers send events without asking first, a content security policy with `'self'` already allows it, and blockers stop it less often.
+
+To reach the web UI on port 3000, use a VPN, or a tunnel: `ssh -L 3000:127.0.0.1:3000 server`, then `http://localhost:3000`. Programs on other machines that query need port 3000 on a private address. Never publish port 3000 to the internet.
 
 ### `WIRELOG_TRUSTED_PROXIES`
 
 WireLog must know which peers are your proxy. Otherwise every visitor seems to come from the proxy's address and shares its rate limits, sign-in throttling, and location, and the session cookie is not marked `Secure`.
 
-A container sees a proxy on the host as its Docker network's gateway, not as `127.0.0.1`. Find that network and list it:
+`private` is right for most: it believes whoever connects from this machine or a private network, Docker's among them.
+
+```yaml
+WIRELOG_TRUSTED_PROXIES: private
+```
+
+A trusted peer can claim any client address, and so get around rate limits, blocked networks, and sign-in throttling. `private` trusts every container and machine that reaches WireLog from a private address, and takes the visitor's address from the last proxy only. If some of those machines are not yours, list only the proxy, such as `172.18.0.10/32`, and give it that address with `ipv4_address` in your compose file. A container sees a proxy that runs on the host as its Docker network's gateway:
 
 ```bash
 docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' CONTAINER   # such as 172.18.0.1
 ```
 
-```yaml
-WIRELOG_TRUSTED_PROXIES: 172.18.0.1/32
-```
+With two proxies in a row, list the first one's address next to `private`, and check that the second passes on the `X-Forwarded-For` it got. nginx does with the line above. Caddy and Traefik drop it unless you name the first proxy in their own `trusted_proxies` or `trustedIPs`. Otherwise every visitor has the first proxy's address.
 
-The gateway can change when a network is made again. To keep it, set `ipam` for the network in your compose file. Everyone who uses the published port comes from the gateway, so keep that port on `127.0.0.1`, as in the examples.
+### Keeping Addresses Out
 
-If the proxy is itself a container on the same network, give it a fixed address (`ipv4_address`, with `ipam` for the network) and list only that one, such as `172.18.0.10/32`. The network's whole range would trust every container on it.
-
-List only proxies you control. A trusted peer can claim any client address, and so get around rate limits, blocked networks, and sign-in throttling.
+WireLog stores each visitor's address with their events. To store none, set the [policy](policies.md#ip-anonymization-modes) `ip_anonymization` to `drop`. Rate limits still count the address, in memory only. This is about events: like any web server, WireLog writes the address that connected to it in its log when a request fails or a script is loaded. Behind a proxy that is the proxy's address.
 
 ### Behind Cloudflare
 
-Cloudflare tells WireLog where visitors are, but only if nobody can reach your proxy around it. Otherwise anyone can send these headers themselves. Do all of this, or leave the nginx file as it is:
+Cloudflare can tell WireLog where visitors are. WireLog ignores that until you set `WIRELOG_VISITOR_LOCATION: cloudflare`, because anyone who reaches your proxy around Cloudflare can send those headers themselves. Do all of this:
 
-1. **Let only Cloudflare reach the proxy.** Allow ports 80 and 443 only from [Cloudflare's addresses](https://www.cloudflare.com/ips/) in your firewall, or in the `server` block above:
+1. **Let only Cloudflare reach the proxy.** With a Cloudflare Tunnel that is already so. Otherwise allow ports 80 and 443 only from [Cloudflare's addresses](https://www.cloudflare.com/ips/) in your firewall, or in nginx:
 
    ```nginx
    allow 173.245.48.0/20;   # one line for each range on that page, IPv6 as well
@@ -161,14 +163,16 @@ Cloudflare tells WireLog where visitors are, but only if nobody can reach your p
    ```
 
    Other Cloudflare customers can still send requests through it. To keep them out as well, use [authenticated origin pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/) with your own certificate, or a tunnel.
-2. **List the same ranges in `WIRELOG_TRUSTED_PROXIES`**, next to your proxy's address:
+2. **Without a tunnel, list the same ranges in `WIRELOG_TRUSTED_PROXIES`:**
 
    ```yaml
-   WIRELOG_TRUSTED_PROXIES: 172.18.0.1/32,173.245.48.0/20,103.21.244.0/22 # and the others
+   WIRELOG_TRUSTED_PROXIES: private,173.245.48.0/20,103.21.244.0/22 # and the others
    ```
 
+   With Caddy, name them there as well (`trusted_proxies static ...` under `servers` in the global options), because Caddy drops what a proxy it doesn't know says.
+
    Without them, everyone who comes through the same Cloudflare address counts as one visitor: they share its rate limits, and events hold Cloudflare's address. Check the ranges now and then; Cloudflare announces changes there.
-3. **Delete the `CF-` lines** from the nginx file, and turn on **Add visitor location headers** under Rules → Settings → Managed Transforms in Cloudflare. Without it Cloudflare sends the country at most.
+3. **Set `WIRELOG_VISITOR_LOCATION: cloudflare`**, and turn on **Add visitor location headers** under Rules → Settings → Managed Transforms in Cloudflare. Without it Cloudflare sends the country at most.
 
 ## Backups
 
@@ -242,10 +246,19 @@ A new `WIRELOG_ADMIN_PASSWORD` ends every session, and nothing more. Whoever was
 ## Upgrading
 
 ```bash
-git pull && docker build -t wirelog --build-arg VERSION=$(git describe --tags --always) . && docker compose up -d
+git pull && docker build -t wirelog --build-arg VERSION=$(git describe --tags --always) .
+docker compose -f /somewhere/compose.yml up -d
 ```
 
 Press **Back up now** first. Migrations run at start-up and take seconds. WireLog does not run on data that a newer version has used, so going back means restoring a backup made before the upgrade.
+
+### From a Version Before Port 3001
+
+What worked keeps working, except visitor locations. Look at three things:
+
+- **Locations from Cloudflare** stop until you set `WIRELOG_VISITOR_LOCATION: cloudflare` in your compose file. Check first that [the conditions](#behind-cloudflare) hold.
+- **New snippets** load `/wirelog.js`. An nginx file that lets through only `/public/wirelog.js` answers 404 for it, so [send the path to port 3001](#connecting-a-website) instead. Snippets that are on your site already keep working.
+- **Port 3001** must be published, as in [`compose.example.yml`](../compose.example.yml), when the proxy runs outside Docker.
 
 ## When WireLog Refuses to Start
 

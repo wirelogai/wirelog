@@ -121,9 +121,9 @@ func (p *Policy) check() error {
 		}
 	}
 	switch p.IPAnonymization {
-	case "none", "mask", "hash":
+	case "none", "mask", "hash", "drop":
 	default:
-		return fmt.Errorf("%w: ip_anonymization must be none, mask, or hash", ErrInvalid)
+		return fmt.Errorf("%w: ip_anonymization must be none, mask, hash, or drop", ErrInvalid)
 	}
 	for _, cidr := range p.BlockedCIDRs {
 		_, _, err := net.ParseCIDR(cidr)

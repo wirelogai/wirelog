@@ -22,7 +22,7 @@ func isolate(t *testing.T, env map[string]string) {
 	t.Chdir(t.TempDir())
 	for _, name := range []string{
 		"WIRELOG_ADMIN_PASSWORD", "WIRELOG_ADMIN_PASSWORD_FILE", "WIRELOG_DATA_DIR", "WIRELOG_TRUSTED_PROXIES",
-		"HOST", "PORT", "CLICKHOUSE_URL", "BUFFER_MAX_SIZE", "BUFFER_FLUSH_MS", "WIRELOG_CLICKHOUSE_MEMORY_MB",
+		"HOST", "PORT", "WIRELOG_EVENTS_PORT", "WIRELOG_VISITOR_LOCATION", "CLICKHOUSE_URL", "BUFFER_MAX_SIZE", "BUFFER_FLUSH_MS", "WIRELOG_CLICKHOUSE_MEMORY_MB",
 		"WIRELOG_BACKUP_INTERVAL", "WIRELOG_BACKUP_RETAIN_DAYS", "WIRELOG_BUCKET_URL", "WIRELOG_BUCKET_REGION",
 		"WIRELOG_BUCKET_KEY_ID", "WIRELOG_BUCKET_KEY_ID_FILE", "WIRELOG_BUCKET_SECRET", "WIRELOG_BUCKET_SECRET_FILE",
 	} {
@@ -37,6 +37,9 @@ func TestLoad_Defaults(t *testing.T) {
 
 	assert.Equal(t, "/data", cfg.DataDir)
 	assert.Equal(t, 3000, cfg.Port)
+	assert.Equal(t, 3001, cfg.EventsPort)
+	assert.False(t, cfg.CloudflareLocation)
+	assert.False(t, cfg.TrustPrivatePeers)
 	assert.Equal(t, 1000, cfg.BufferMaxSize)
 	assert.Equal(t, 1000, cfg.BufferFlushMs)
 	assert.Empty(t, cfg.ClickHouseURL)
@@ -48,6 +51,30 @@ func TestLoad_Defaults(t *testing.T) {
 	for _, proxy := range cfg.TrustedProxies {
 		assert.True(t, proxy.IP.IsLoopback(), "only loopback is trusted by default")
 		assert.False(t, proxy.Contains(net.ParseIP("172.17.0.1")))
+	}
+}
+
+func TestLoad_PublicAccess(t *testing.T) {
+	isolate(t, map[string]string{
+		"WIRELOG_ADMIN_PASSWORD": testPassword, "WIRELOG_EVENTS_PORT": "0",
+		"WIRELOG_VISITOR_LOCATION": "cloudflare", "WIRELOG_TRUSTED_PROXIES": "private, 203.0.113.0/24",
+	})
+	cfg, err := Load()
+	require.NoError(t, err)
+	assert.Zero(t, cfg.EventsPort)
+	assert.True(t, cfg.CloudflareLocation)
+	assert.True(t, cfg.TrustPrivatePeers)
+	require.Len(t, cfg.TrustedProxies, 1)
+	assert.Equal(t, "203.0.113.0/24", cfg.TrustedProxies[0].String())
+
+	isolate(t, map[string]string{
+		"WIRELOG_ADMIN_PASSWORD": testPassword, "PORT": "3001",
+		"WIRELOG_VISITOR_LOCATION": "yes", "WIRELOG_TRUSTED_PROXIES": "privat",
+	})
+	_, err = Load()
+	require.ErrorIs(t, err, ErrInvalid)
+	for _, name := range []string{"WIRELOG_EVENTS_PORT", "WIRELOG_VISITOR_LOCATION", "WIRELOG_TRUSTED_PROXIES"} {
+		require.ErrorContains(t, err, name)
 	}
 }
 

@@ -271,7 +271,7 @@ func clientEventTime(raw string, trusted bool, now time.Time) time.Time {
 	return parsed.UTC()
 }
 
-// AnonymizeIP applies the given anonymization mode (mask, hash, or none) to an IP
+// AnonymizeIP applies the given anonymization mode (mask, hash, drop, or none) to an IP
 // address. A hash depends on a key, because there are few enough addresses to try
 // them all, and on the project, so that projects cannot be compared.
 func AnonymizeIP(ip, mode, projectID string, key []byte) string {
@@ -291,6 +291,8 @@ func AnonymizeIP(ip, mode, projectID string, key []byte) string {
 			v6[i] = 0
 		}
 		return v6.String()
+	case "drop":
+		return ""
 	case "hash":
 		mac := hmac.New(sha256.New, key)
 		mac.Write([]byte(projectID + " " + ip))

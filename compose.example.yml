@@ -5,7 +5,10 @@ services:
     image: wirelog
     restart: unless-stopped
     ports:
+      # Everything, sign-in included. Keep it on this machine.
       - "127.0.0.1:3000:3000"
+      # Events only. Point your site's proxy here: docs/deployment.md#connecting-a-website
+      - "127.0.0.1:3001:3001"
     volumes:
       - wirelog:/data
     # WireLog writes to /data and /tmp only, and needs no privileges. What it keeps
@@ -33,6 +36,11 @@ services:
       WIRELOG_BUCKET_SECRET: ${WIRELOG_BUCKET_SECRET:?set WIRELOG_BUCKET_SECRET}
       # "auto" fits R2. For Amazon S3 use the bucket's region.
       WIRELOG_BUCKET_REGION: ${WIRELOG_BUCKET_REGION:-auto}
+      # Whose word to take for a visitor's address. "private" fits a proxy on this
+      # machine or in Docker.
+      WIRELOG_TRUSTED_PROXIES: ${WIRELOG_TRUSTED_PROXIES:-private}
+      # "cloudflare" stores where visitors are. Read docs/deployment.md#behind-cloudflare first.
+      WIRELOG_VISITOR_LOCATION: ${WIRELOG_VISITOR_LOCATION:-}
       # Optional, with their defaults:
       # WIRELOG_BACKUP_INTERVAL: 6h
       # WIRELOG_BACKUP_RETAIN_DAYS: 30

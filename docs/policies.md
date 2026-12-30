@@ -62,7 +62,7 @@ curl -H "X-API-Key: ak_..." http://localhost:3000/api/admin/projects/PROJECT_ID/
 | `retention_days` | 0 (unlimited) | At most 7,305 (20 years). Retention worker (`internal/retention/worker.go`). Deletes from `events`, `events_by_user`, `choice_exposures`, and session aggregates, and profiles and device links that old once no event of the user or device is left. |
 | `queries_per_minute` | 60 | `QueryHandler` -- returns 429 if exceeded. The web UI has the same limit but its own count, so keys and tokens cannot use it up |
 | `queries_per_hour` | 1,000 | `QueryHandler` -- returns 429 if exceeded. Limits that aren't policies, such as queries running at once and result size, are in [`docs/query-language.md`](query-language.md#limits) |
-| `ip_anonymization` | `"none"` | `EnrichEvent()` -- modes: `none`, `mask`, `hash` |
+| `ip_anonymization` | `"none"` | `EnrichEvent()` -- modes: `none`, `mask`, `hash`, `drop` |
 | `blocked_cidrs` | `[]` | `RateLimitMiddleware`, on `/track` and `/identify` only |
 | `blocked_uas` | `[]` | `RateLimitMiddleware`, on `/track` and `/identify` only. The whole User-Agent must be equal. This stops known bots, not anyone who changes the header |
 | `allowed_origins` | `[]` | Origins, besides this server's own, that may call `/query` and `/api/*` from a browser. A project's list applies to its keys and must also be allowed instance-wide. `/track` and `/identify` accept any origin. `"*"` allows every site, and pages opened from a file |
@@ -80,8 +80,9 @@ curl -H "X-API-Key: ak_..." http://localhost:3000/api/admin/projects/PROJECT_ID/
 | `none` | IP stored as-is |
 | `mask` | IPv4: last octet zeroed. IPv6: last 80 bits zeroed |
 | `hash` | HMAC-SHA256 of the address, with a random key of this server and the project ID. Equal addresses stay equal within a project |
+| `drop` | The event holds no address. Limits still count it, in memory |
 
-Implemented in `internal/service/enrichment.go:AnonymizeIP()`. Whoever can only query cannot turn a hash back into an address. Whoever has the disk or a backup can, because the key is there and there are few enough addresses to try. To keep addresses from everyone, use `mask`.
+Implemented in `internal/service/enrichment.go:AnonymizeIP()`. Whoever can only query cannot turn a hash back into an address. Whoever has the disk or a backup can, because the key is there and there are few enough addresses to try. To keep addresses from everyone, use `mask` or `drop`.
 
 ## Gotchas
 

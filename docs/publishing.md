@@ -206,7 +206,7 @@ builds the same branch and keeps the result as the artifact `docs-site`.
 
 ## Browser SDK and server
 
-`public/wirelog.js` is served by the main application at `/public/wirelog.js`; it does
+`public/wirelog.js` is served by the main application at `/wirelog.js`; it does
 not have a separate package repository. Run the browser tests and the normal
 server checks:
 

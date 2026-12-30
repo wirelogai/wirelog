@@ -429,12 +429,10 @@ describe("WireLog client", () => {
     }
   });
 
-  it("strips trailing slash from host", () => {
-    const wl = new WireLog({
-      apiKey: "sk_test",
-      host: "https://wirelog.example.com/",
-    });
-    assert.ok(wl);
+  it("keeps a path in host, without trailing slashes", async () => {
+    const wl = new WireLog({ apiKey: "sk_test", host: `${baseUrl}/v1/events//` });
+    await wl.query("* | count");
+    assert.equal(lastRequest?.path, "/v1/events/query");
   });
 
   it("runtime browser detection is evaluated at runtime", async () => {

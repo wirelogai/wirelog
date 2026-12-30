@@ -264,7 +264,7 @@ func TestForwardedProto(t *testing.T) {
 			assert.Equal(t, c.secure, rec.Header().Get("Strict-Transport-Security") != "")
 
 			page := send(t, deps, http.MethodGet, "/project/"+project.ID+"/setup", "", append(c.options, deps.asAdmin)...)
-			assert.Equal(t, c.secure, strings.Contains(page.Body.String(), "https://example.com"))
+			assert.Equal(t, c.secure, strings.Contains(page.Body.String(), `src="https://example.com/wirelog.js"`))
 		})
 	}
 }

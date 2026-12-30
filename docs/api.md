@@ -205,7 +205,7 @@ These need the session cookie and have no `/api/admin` counterpart.
 | Method | Path | Handler | Notes |
 |---|---|---|---|
 | `POST` | `/api/instance/admin-key` | `InstanceHandler.RotateAdminKey` | Creates or replaces the instance admin key. Returns `{"admin_key": "ak_..."}` once; the previous key stops working |
-| `PUT` | `/api/instance/public-url` | `InstanceHandler.SetPublicURL` | Body: `{"public_url":"https://logs.example.com"}`, the address that browser snippets use. `""` goes back to the address each page was opened with |
+| `PUT` | `/api/instance/public-url` | `InstanceHandler.SetPublicURL` | Body: `{"public_url":"https://example.com/wl"}`, the address that browser snippets use. It may have a path, but not one that ends in `/public`. `""` goes back to the address each page was opened with |
 | `POST` | `/api/projects/{projectID}/query` | `QueryHandler.Handle` | Same as `POST /query` |
 | `GET` | `/api/projects/{projectID}/keys` | `ProjectHandler.ListKeys` | Additional keys: `id`, `name`, `kind`, `key_hint`, `created_at`, `last_used_at` |
 | `POST` | `/api/projects/{projectID}/keys` | `ProjectHandler.CreateKey` | Body: `{"name":"iOS app","kind":"public"\|"secret"}`. Returns `201` with the raw `key` once. Max 50 per project |

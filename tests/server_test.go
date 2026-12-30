@@ -129,6 +129,7 @@ func TestStaticFiles(t *testing.T) {
 	assert.Equal(t, "*", first.Header().Get("Access-Control-Allow-Origin"))
 	tag := first.Header().Get("ETag")
 	require.NotEmpty(t, tag)
+	assert.Equal(t, first.Body.String(), send(t, deps, http.MethodGet, "/wirelog.js", "").Body.String())
 	again := send(t, deps, http.MethodGet, "/public/wirelog.js", "", withHeader("If-None-Match", tag))
 	requireStatus(t, again, http.StatusNotModified)
 	requireStatus(t, send(t, deps, http.MethodGet, "/public/public.go", ""), http.StatusNotFound)

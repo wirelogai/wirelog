@@ -30,6 +30,12 @@ func TestAnonymizeIPHash(t *testing.T) {
 	}
 }
 
+func TestAnonymizeIPDrop(t *testing.T) {
+	if result := AnonymizeIP("192.168.1.42", "drop", "p", nil); result != "" {
+		t.Fatalf("kept %q", result)
+	}
+}
+
 func TestAnonymizeIPNone(t *testing.T) {
 	result := AnonymizeIP("192.168.1.42", "none", "p", nil)
 	assert.Equal(t, "192.168.1.42", result)

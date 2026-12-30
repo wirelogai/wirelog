@@ -17,6 +17,8 @@ type TrackHandler struct {
 	Buffer *buffer.FlushBuffer[service.EnrichedEvent]
 	// AddressKey is what hashed addresses depend on.
 	AddressKey []byte
+	// CloudflareLocation believes Cloudflare's headers about where a visitor is.
+	CloudflareLocation bool
 }
 
 // Handle ingests one or more tracking events into the event pipeline.
@@ -69,9 +71,9 @@ func (h *TrackHandler) events(w http.ResponseWriter, r *http.Request, in *ingest
 	enrichmentMeta := &service.EnrichmentContext{
 		Trusted:      !middleware.FromPublicKey(r),
 		TrustedProxy: middleware.ViaTrustedProxy(r),
-		CloudflareGeo: service.ParseCloudflareGeoHeaders(func(name string) string {
-			return r.Header.Get(name)
-		}),
+	}
+	if h.CloudflareLocation {
+		enrichmentMeta.CloudflareGeo = service.ParseCloudflareGeoHeaders(r.Header.Get)
 	}
 
 	accepted := make([]service.EnrichedEvent, 0, len(events))

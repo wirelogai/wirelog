@@ -30,7 +30,7 @@ Headless, API-first, self-hosted analytics platform for LLMs and AI agents. One 
 - **Backups**: `internal/backup/` -- bucket lease, full and differential backups, retention, restore, and erasure records
 - **Write gate**: `internal/gate/` -- inserts and deletions in ClickHouse pass it, and a backup holds it for a moment. Every new write path must use it
 - **Secrets**: `internal/secret/` -- reads secrets and keeps them out of the log
-- **Assembly**: `internal/app/` -- `app.New(ctx, Options)` connects, migrates, and returns an `http.Handler`; `Close(ctx)` drains the event buffer; `routes.go` lists every route
+- **Assembly**: `internal/app/` -- `app.New(ctx, Options)` connects, migrates, and returns an `http.Handler`; `Close(ctx)` drains the event buffer; `routes.go` lists every route, and `intake.go` those that port 3001 shows to the internet
 - **Settings**: `internal/config/` -- environment variables; secrets also accept a `_FILE` form
 - **Handlers**: `internal/handler/` -- track, identify, query, sign-in, pages, projects, keys, tokens, policies, dashboards, GDPR
 - **Services**: `internal/service/` -- projects, keys, tokens, dashboards, usage, erasure, event enrichment and storage
@@ -46,7 +46,7 @@ Headless, API-first, self-hosted analytics platform for LLMs and AI agents. One 
 - **Databases**: `internal/db/` -- opens SQLite; embedded SQL migrations for both databases; `db.Param`, which every ClickHouse query parameter must go through
 - **Web UI**: `internal/views/` -- Go `html/template` with embedded templates
 - **CSS**: `internal/views/tailwind.css` -- Tailwind v4 input; built to `public/tailwind.css` via standalone CLI (`scripts/tailwind.sh`)
-- **JS SDK**: `public/wirelog.js` -- lightweight browser tracking SDK (`window.wirelog` / `window.wl`); sends to the origin it was loaded from unless `data-host` is set
+- **JS SDK**: `public/wirelog.js` -- lightweight browser tracking SDK (`window.wirelog` / `window.wl`); served at `/wirelog.js`; sends to where it was loaded from, path included, unless `data-host` is set
 - **Clients**: `clients/` -- Go, Python, and TypeScript SDKs; copied to `wirelog-*` repositories for releases
 - **CLI**: `tools/cli/` -- `wl`, for query, track, identify, inspect, project management, GDPR; Cobra + lipgloss; copied to `wirelog-cli` for GoReleaser + Homebrew (`wirelogai/tap/wl`)
 - **Docs/skills/examples**: `docs-site/`, `skills/`, and `examples/` -- copied to their own repositories

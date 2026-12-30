@@ -264,6 +264,27 @@ test("sends to the server the script came from when data-host is omitted", () =>
   assert.equal(env.beacons[0].body.type, "text/plain");
 });
 
+test("keeps the path in front of the script", () => {
+  for (const [scriptSrc, base] of [
+    ["https://example.com/wl/wirelog.js", "https://example.com/wl"],
+    ["https://example.com/wl/wirelog.js?v=2", "https://example.com/wl"],
+    ["https://example.com/v1/events/public/wirelog.js", "https://example.com/v1/events"],
+    ["https://example.com/wirelog.js", "https://example.com"],
+    ["https://example.com//wirelog.js", "https://example.com"],
+    ["https://example.com/assets/renamed.js", "https://example.com"],
+    ["https://example.com/assets/mywirelog.js", "https://example.com"],
+  ]) {
+    const env = buildEnv({ scriptSrc });
+    env.window.wirelog.track("signup");
+    env.triggerWindow("pagehide");
+    assert.equal(env.beacons[0].url, base + "/track?key=pk_test", scriptSrc);
+  }
+  const env = buildEnv({ scriptSrc: "https://cdn.example.com/x/wirelog.js", scriptAttrs: { "data-host": "https://example.com/wl/" } });
+  env.window.wirelog.track("signup");
+  env.triggerWindow("pagehide");
+  assert.equal(env.beacons[0].url, "https://example.com/wl/track?key=pk_test");
+});
+
 test("choice requires an explicit identity unit", () => {
   const env = buildEnv({ sendBeacon: false });
 

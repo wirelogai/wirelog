@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"wirelog/internal/app"
@@ -53,25 +55,26 @@ func newSupervisor(cfg *config.Config, redactor *secret.Redactor) *supervisor {
 // run returns nil after a requested stop, and an error for everything that
 // should make the container exit with a failure.
 func (s *supervisor) run(ctx context.Context) (err error) {
-	server := app.NewServer(s.front)
-	var lc net.ListenConfig
-	listener, err := lc.Listen(ctx, "tcp", net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port)))
+	servers, served, err := s.listen(ctx)
 	if err != nil {
-		return fmt.Errorf("listen: %w", err)
+		return err
 	}
-	served := make(chan error, 1)
-	go func() { served <- server.Serve(listener) }()
-	log.Printf("WireLog %s listening on port %d", version, s.cfg.Port)
 	drain := func() {
 		// A new context: the one that ended is why we are draining.
 		drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.drainFor)
 		defer cancel()
-		drainErr := server.Shutdown(drainCtx)
-		if drainErr != nil {
-			// Whoever is still sending gets no answer, and so sends again
-			// later. An answer now could promise what is not stored any more.
-			log.Printf("Some requests were cut off: %v", errors.Join(drainErr, server.Close()))
+		var wg sync.WaitGroup
+		for _, server := range servers {
+			wg.Go(func() {
+				drainErr := server.Shutdown(drainCtx)
+				if drainErr != nil {
+					// Whoever is still sending gets no answer, and so sends again
+					// later. An answer now could promise what is not stored any more.
+					log.Printf("Some requests were cut off: %v", errors.Join(drainErr, server.Close()))
+				}
+			})
 		}
+		wg.Wait()
 	}
 	defer drain()
 
@@ -105,6 +108,40 @@ func (s *supervisor) run(ctx context.Context) (err error) {
 	// Last to go: a successor may start as soon as the lease is released.
 	defer session.Release(ctx)
 	return s.live(ctx, dir, session, decision, served, drain)
+}
+
+// listen serves everything on one port, and on another only what may face the internet.
+func (s *supervisor) listen(ctx context.Context) ([]*http.Server, <-chan error, error) {
+	ports := []int{s.cfg.Port}
+	handlers := []http.Handler{s.front}
+	if s.cfg.EventsPort != 0 {
+		ports = append(ports, s.cfg.EventsPort)
+		handlers = append(handlers, app.PublicOnly(s.front))
+	}
+	var lc net.ListenConfig
+	listeners := make([]net.Listener, 0, len(ports))
+	for _, port := range ports {
+		listener, err := lc.Listen(ctx, "tcp", net.JoinHostPort(s.cfg.Host, strconv.Itoa(port)))
+		if err != nil {
+			for _, open := range listeners {
+				err = errors.Join(err, open.Close())
+			}
+			return nil, nil, fmt.Errorf("listen: %w", err)
+		}
+		listeners = append(listeners, listener)
+	}
+	served := make(chan error, len(ports))
+	servers := make([]*http.Server, 0, len(ports))
+	for i, listener := range listeners {
+		server := app.NewServer(handlers[i])
+		servers = append(servers, server)
+		go func() { served <- server.Serve(listener) }()
+	}
+	log.Printf("WireLog %s listening on port %d", version, s.cfg.Port)
+	if s.cfg.EventsPort != 0 {
+		log.Printf("Port %d takes events only, and may face the internet", s.cfg.EventsPort)
+	}
+	return servers, served, nil
 }
 
 func (s *supervisor) newSession(ctx context.Context, dir *instance.Dir) (*backup.Session, error) {

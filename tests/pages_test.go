@@ -140,22 +140,27 @@ func TestSetupPage_AddressForBrowsers(t *testing.T) {
 	}
 	const warning = "works only on this computer or network"
 	setup := page("setup")
-	assert.Contains(t, setup, `src="http://localhost:3000/public/wirelog.js"`)
+	assert.Contains(t, setup, `src="http://localhost:3000/wirelog.js"`)
 	assert.Contains(t, setup, warning)
 	assert.Contains(t, page("explore"), warning)
 
-	for _, wrong := range []string{"logs.example.com", "ftp://logs.example.com", "https://", "https://logs.example.com/path", "https://u:p@logs.example.com", "https://logs.example.com?x", "javascript:alert(1)"} {
+	for _, wrong := range []string{"logs.example.com", "ftp://logs.example.com", "https://", "https://logs.example.com/a//b", "https://logs.example.com/public", "https://example.com/analytics/public/", "https://logs.example.com/../x", "https://logs.example.com/a%2Fb", "https://logs.example.com/a?x", "https://logs.example.com/a#x", "https://logs.example.com/a b", `https://logs.example.com/\"><b>`, "https://u:p@logs.example.com", "https://logs.example.com?x", "javascript:alert(1)"} {
 		assert.Equal(t, http.StatusBadRequest, save(wrong), wrong)
 	}
 	require.Equal(t, http.StatusNoContent, save(" https://logs.example.com/ "))
 	setup = page("setup")
-	assert.Contains(t, setup, `src="https://logs.example.com/public/wirelog.js"`)
+	assert.Contains(t, setup, `src="https://logs.example.com/wirelog.js"`)
 	assert.Contains(t, setup, `host: "https://logs.example.com",`) // the browser package
 	assert.Contains(t, setup, `host="http://localhost:3000"`)      // Python, on a server
 	assert.Contains(t, setup, "curl -X POST http://localhost:3000/track")
 	assert.NotContains(t, setup, warning)
-	assert.Contains(t, page("explore"), `src="https://logs.example.com/public/wirelog.js"`)
+	assert.Contains(t, page("explore"), `src="https://logs.example.com/wirelog.js"`)
 	assert.NotContains(t, page("explore"), warning)
+
+	require.Equal(t, http.StatusNoContent, save("https://example.com/v1/events/"))
+	setup = page("setup")
+	assert.Contains(t, setup, `src="https://example.com/v1/events/wirelog.js"`)
+	assert.Contains(t, setup, `host: "https://example.com/v1/events",`)
 
 	require.Equal(t, http.StatusNoContent, save(""))
 	assert.Contains(t, page("setup"), warning)

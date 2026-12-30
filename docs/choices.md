@@ -37,7 +37,7 @@ Set a stable choice seed, such as your WireLog project ID, to preserve
 assignments across API key rotation:
 
 ```html
-<script src="https://wirelog.example.com/public/wirelog.js"
+<script src="https://wirelog.example.com/wirelog.js"
         data-key="pk_..."
         data-choice-seed="proj_..."></script>
 ```

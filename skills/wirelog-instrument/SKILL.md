@@ -17,7 +17,7 @@ Use the official SDKs whenever possible. They handle batching, retries, identity
 ### Browser (JS SDK script tag)
 
 ```html
-<script src="https://wirelog.example.com/public/wirelog.js"
+<script src="https://wirelog.example.com/wirelog.js"
         data-key="pk_YOUR_PUBLIC_KEY"
         data-env="production"></script>
 ```

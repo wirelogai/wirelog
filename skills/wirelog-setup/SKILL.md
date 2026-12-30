@@ -50,7 +50,7 @@ Response includes `public_key` (pk_) and `secret_key` (sk_). Store the secret ke
 Add the JS SDK to your HTML `<head>`:
 
 ```html
-<script src="https://wirelog.example.com/public/wirelog.js"
+<script src="https://wirelog.example.com/wirelog.js"
         data-key="pk_YOUR_PUBLIC_KEY"
         data-env="production"></script>
 ```

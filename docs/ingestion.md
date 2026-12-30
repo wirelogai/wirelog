@@ -68,10 +68,11 @@ Request-level checks (before per-event validation):
 - **UA parsing**: `mssola/useragent` library extracts `_browser`, `_browser_version`, `_os`, `_os_version`. The User-Agent is cut to 1 KB
 - **Device type**: `_device_type` = `mobile` (if `ua.Mobile()`), `bot` (if `ua.Bot()`), or `desktop`
 - **Platform**: `_platform` = `android`/`ios` (substring match on UA) or `web`
-- **IP anonymization**: applied per policy setting (`none`/`mask`/`hash`). See [`docs/policies.md`](policies.md).
+- **IP anonymization**: applied per policy setting (`none`/`mask`/`hash`/`drop`). See [`docs/policies.md`](policies.md).
 - **Ingest origin**: normalized to `_ingest_origin` (`client`, `server`, `unknown`) from request payload hints.
 - **Cloudflare geo enrichment**: `_geo_*` fields are populated from Cloudflare headers only when:
   - request arrived through a proxy listed in `WIRELOG_TRUSTED_PROXIES`, and
+  - `WIRELOG_VISITOR_LOCATION` is `cloudflare`, and
   - event is marked client-originated.
   Each value is cut to 128 bytes.
 - **Property normalization**:
@@ -126,7 +127,7 @@ Queries use `FROM events FINAL` to see deduplicated results without waiting for 
 | Attribute | Required | Description |
 |---|---|---|
 | `data-key` | Yes | Public API key (`pk_...`) |
-| `data-host` | No | API endpoint URL (e.g. `https://api.example.com`). Trailing slashes are stripped. If omitted, events go to the origin the script was loaded from. Needed only when the script is hosted somewhere other than the WireLog server. |
+| `data-host` | No | API endpoint URL (e.g. `https://api.example.com`). Trailing slashes are stripped. If omitted, events go to where the script was loaded from: `https://example.com/wl/wirelog.js` sends to `https://example.com/wl`. A renamed file sends to its origin. Needed only when the script is hosted somewhere other than the WireLog server. |
 | `data-consent` | No | Set to `"true"` to require `wirelog.optIn()` before any tracking |
 | `data-auto` | No | Set to `"false"` to disable automatic `page_view` on load |
 | `data-spa` | No | SPA navigation tracking (`pushState`, `replaceState`, `popstate`). On by default. Set to `"false"` to disable. |

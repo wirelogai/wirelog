@@ -188,7 +188,7 @@ func TestIntake_Sizes(t *testing.T) {
 func TestIntake_GeoValuesAreShort(t *testing.T) {
 	proxies, err := middleware.ParseCIDRs("192.0.2.0/24")
 	require.NoError(t, err)
-	deps := setupDeps(t, func(c *config.Config) { c.TrustedProxies = proxies })
+	deps := setupDeps(t, func(c *config.Config) { c.TrustedProxies, c.CloudflareLocation = proxies, true })
 	project := createTestProject(t, deps, "Test Project")
 	requireStatus(t, send(t, deps, http.MethodPost, "/track", `{"event_type":"x","origin":"client"}`,
 		withKey(project.PublicKey), withHeader("CF-IPCity", strings.Repeat("c", 5000))), http.StatusOK)
@@ -196,6 +196,41 @@ func TestIntake_GeoValuesAreShort(t *testing.T) {
 	var city string
 	require.NoError(t, deps.CH.QueryRow(t.Context(), "SELECT _geo_city FROM events WHERE project_id = ?", project.ID).Scan(&city))
 	assert.Len(t, city, 128)
+}
+
+// Anyone can send these headers to a proxy that does not remove them.
+func TestIntake_LocationHeadersAreIgnoredByDefault(t *testing.T) {
+	proxies, err := middleware.ParseCIDRs("192.0.2.0/24")
+	require.NoError(t, err)
+	deps := setupDeps(t, func(c *config.Config) { c.TrustedProxies = proxies })
+	project := createTestProject(t, deps, "Test Project")
+	requireStatus(t, send(t, deps, http.MethodPost, "/track", `{"event_type":"x","origin":"client"}`,
+		withKey(project.PublicKey), withHeader("CF-IPCity", "Forged"), withHeader("CF-IPCountry", "XX")), http.StatusOK)
+	require.NoError(t, deps.Buffer.Flush(t.Context()))
+	var city, country, source string
+	require.NoError(t, deps.CH.QueryRow(t.Context(), "SELECT _geo_city, _geo_country, _geo_source FROM events WHERE project_id = ?", project.ID).Scan(&city, &country, &source))
+	assert.Empty(t, city+country+source)
+}
+
+// Visitors still have their own limits, but nothing of their address is kept.
+func TestIntake_AddressCanBeDropped(t *testing.T) {
+	proxies, err := middleware.ParseCIDRs("192.0.2.0/24")
+	require.NoError(t, err)
+	deps := setupDeps(t, func(c *config.Config) { c.TrustedProxies = proxies })
+	project := createTestProject(t, deps, "Test Project")
+	setPolicy(t, deps, project.ID, `{"ip_anonymization":"drop","ip_rate_per_minute":1}`)
+	track := func(address string) int {
+		return send(t, deps, http.MethodPost, "/track", `{"event_type":"x","origin":"client"}`,
+			withKey(project.PublicKey), withHeader("X-Forwarded-For", address)).Code
+	}
+	assert.Equal(t, http.StatusOK, track("198.51.100.1"))
+	assert.Equal(t, http.StatusTooManyRequests, track("198.51.100.1"))
+	assert.Equal(t, http.StatusOK, track("198.51.100.2"))
+	require.NoError(t, deps.Buffer.Flush(t.Context()))
+	var events, kept uint64
+	require.NoError(t, deps.CH.QueryRow(t.Context(), "SELECT count(), countIf(_ip != '') FROM events WHERE project_id = ?", project.ID).Scan(&events, &kept))
+	assert.Equal(t, uint64(2), events)
+	assert.Zero(t, kept)
 }
 
 func TestServer_RefusesLargeHeaders(t *testing.T) {

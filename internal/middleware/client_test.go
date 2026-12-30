@@ -15,6 +15,11 @@ import (
 
 func resolved(t *testing.T, trusted, peer string, header http.Header) clientInfo {
 	t.Helper()
+	return resolvedBy(t, trusted, false, peer, header)
+}
+
+func resolvedBy(t *testing.T, trusted string, privatePeers bool, peer string, header http.Header) clientInfo {
+	t.Helper()
 	networks, err := ParseCIDRs(trusted)
 	require.NoError(t, err)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/track", http.NoBody)
@@ -22,7 +27,7 @@ func resolved(t *testing.T, trusted, peer string, header http.Header) clientInfo
 	req.Header = header
 
 	var info clientInfo
-	NewClients(networks).Resolve(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	NewClients(networks, privatePeers).Resolve(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		info = clientInfo{ip: ClientIP(r), https: IsHTTPS(r), viaProxy: ViaTrustedProxy(r)}
 	})).ServeHTTP(httptest.NewRecorder(), req)
 	return info
@@ -59,6 +64,23 @@ func TestResolveClient_WalksTrustedChain(t *testing.T) {
 			assert.True(t, info.viaProxy)
 		})
 	}
+}
+
+func TestResolveClient_PrivatePeers(t *testing.T) {
+	header := func(chain string) http.Header { return http.Header{"X-Forwarded-For": {chain}} }
+	for peer, want := range map[string]bool{
+		"172.18.0.2:1": true, "10.1.2.3:1": true, "192.168.0.9:1": true, "127.0.0.1:1": true, "[::1]:1": true, "[fd00::2]:1": true,
+		"203.0.113.1:1": false, "[2001:db8::1]:1": false, "172.32.0.1:1": false,
+	} {
+		info := resolvedBy(t, "", true, peer, header("198.51.100.8"))
+		assert.Equal(t, want, info.viaProxy, peer)
+		assert.Equal(t, want, info.ip == "198.51.100.8", peer)
+	}
+	// Only the peer's own word counts. What stands before it came from the visitor,
+	// who may reach the proxy from a private address too.
+	assert.Equal(t, "172.18.0.1", resolvedBy(t, "", true, "172.18.0.2:1", header("6.6.6.6, 172.18.0.1")).ip)
+	// Listed networks, such as Cloudflare's, are still walked through.
+	assert.Equal(t, "198.51.100.8", resolvedBy(t, "192.0.2.0/24", true, "172.18.0.2:1", header("6.6.6.6, 198.51.100.8, 192.0.2.7")).ip)
 }
 
 func TestResolveClient_Scheme(t *testing.T) {
@@ -105,7 +127,7 @@ func TestClients_NoticeAnUntrustedProxyOnce(t *testing.T) {
 	var logged strings.Builder
 	log.SetOutput(&logged)
 	defer log.SetOutput(os.Stderr)
-	clients := NewClients(networks)
+	clients := NewClients(networks, false)
 	call := func(peer, forwarded string) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/track", http.NoBody)
 		req.RemoteAddr = peer + ":1"

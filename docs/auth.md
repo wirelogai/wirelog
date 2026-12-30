@@ -76,7 +76,7 @@ A key determines its project. Project IDs in YAML or request bodies are never us
 
 ## Client Address and HTTPS
 
-`X-Forwarded-For` and `X-Forwarded-Proto` are believed only from peers in `WIRELOG_TRUSTED_PROXIES` (loopback by default). `middleware.Clients` walks the forwarded chain from the nearest hop and stops at the first address that is not trusted or cannot be parsed. Rate limits, IP blocking, sign-in throttling, geo headers, and the cookie's `Secure` flag all use the result.
+`X-Forwarded-For` and `X-Forwarded-Proto` are believed only from peers in `WIRELOG_TRUSTED_PROXIES` (loopback by default; `private` adds every direct peer with a private address, but none of the hops before it). `middleware.Clients` walks the forwarded chain from the nearest hop and stops at the first address that is not trusted or cannot be parsed. Rate limits, IP blocking, sign-in throttling, geo headers, and the cookie's `Secure` flag all use the result.
 
 If a proxy is not listed, every visitor appears to come from the proxy's address and shares its limits. When a peer with a private address sends `X-Forwarded-For` without being listed, the server logs one warning and Instance settings shows the same hint. It is only a hint: any caller who reaches the server through such an address can cause it.
 

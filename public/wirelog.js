@@ -39,8 +39,13 @@
     function resolveEndpoint(scriptEl) {
         var explicit = (scriptEl.getAttribute("data-host") || "").replace(/\/+$/, "");
         if (explicit) return explicit;
-        // Send events to the server this script came from.
-        try { return new URL(scriptEl.src).origin; } catch(e) { return window.location.origin; }
+        // Send events to where this script came from, and keep a path in front of
+        // it: https://example.com/wl/wirelog.js sends to https://example.com/wl.
+        try {
+            var url = new URL(scriptEl.src);
+            var prefix = /^(.*?)(?:\/public)?\/wirelog\.js$/.exec(url.pathname);
+            return url.origin + (prefix ? prefix[1].replace(/\/+$/, "") : "");
+        } catch(e) { return window.location.origin; }
     }
 
     function getLocalStorage() {

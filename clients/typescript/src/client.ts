@@ -687,7 +687,7 @@ export class WireLog {
   constructor(config: WireLogConfig = {}) {
     this.apiKey = config.apiKey ?? envVar("WIRELOG_API_KEY") ?? "";
     this._choiceSeed = config.choiceSeed ?? envVar("WIRELOG_CHOICE_SEED") ?? this.apiKey;
-    this.host = (config.host || envVar("WIRELOG_HOST") || "").replace(/\/$/, "");
+    this.host = (config.host || envVar("WIRELOG_HOST") || "").replace(/\/+$/, "");
     this._environment = config.environment ?? "production";
     this._disabled = config.disabled ?? false;
     this._onError = config.onError;
@@ -729,7 +729,7 @@ export class WireLog {
 
   /** Initialize the client with config. Use with the singleton: `wl.init({ apiKey: "pk_...", host: "https://..." })`. Throws when no host is configured. */
   init(config: WireLogConfig): void {
-    const host = (config.host || this.host).replace(/\/$/, "");
+    const host = (config.host || this.host).replace(/\/+$/, "");
     if (!host && !(config.disabled ?? this._disabled)) throw new Error(HOST_REQUIRED);
     this.host = host;
     if (config.apiKey) this.apiKey = config.apiKey;

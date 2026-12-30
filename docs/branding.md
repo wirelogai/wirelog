@@ -80,7 +80,7 @@ Bad: "Seamlessly integrate analytics into your AI-powered workflow."
 
 ## JS SDK
 
-- File: `wirelog.js` (served from `/public/wirelog.js`)
+- File: `wirelog.js` (served from `/wirelog.js`)
 - Global: `window.wirelog` (full name) and `window.wl` (shorthand, like `ga` for Google Analytics)
 - LocalStorage prefix: `wl_`
 - Two-character convention matches developer expectations

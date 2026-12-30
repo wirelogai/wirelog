@@ -40,7 +40,8 @@ USER 65532:65532
 # Not /data: settings are also read from a .env file in the working directory.
 WORKDIR /
 VOLUME /data
-EXPOSE 3000
+# 3000 serves everything. 3001 takes events only, and may face the internet.
+EXPOSE 3000 3001
 # A first start on a large bucket restores for a while. Failures in the start
 # period do not count, and the first success ends it.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30m --start-interval=2s --retries=3 \

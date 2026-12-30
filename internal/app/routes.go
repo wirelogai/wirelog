@@ -27,7 +27,7 @@ const (
 
 func (a *App) routes(opts *Options, admin *auth.Admin, addressKey []byte, limiter *ratelimit.Limiter) http.Handler {
 	r := chi.NewRouter()
-	clients := middleware.NewClients(opts.Config.TrustedProxies)
+	clients := middleware.NewClients(opts.Config.TrustedProxies, opts.Config.TrustPrivatePeers)
 	r.Use(clients.Resolve)
 	r.Use(chimw.GetHead)
 	r.Use(safeRequestLogger)
@@ -41,7 +41,9 @@ func (a *App) routes(opts *Options, admin *auth.Admin, addressKey []byte, limite
 	keyAuth := &middleware.APIKeyAuth{Projects: a.Projects, Tokens: a.Tokens, PolicyCache: a.Policies}
 	callerLimits := &middleware.RateLimitMiddleware{Limiter: limiter, PolicyCache: a.Policies}
 	projectLimits := handler.NewIngestLimits(a.Policies, limiter)
-	track := &handler.TrackHandler{IngestLimits: projectLimits, Buffer: a.Buffer, AddressKey: addressKey}
+	track := &handler.TrackHandler{
+		IngestLimits: projectLimits, Buffer: a.Buffer, AddressKey: addressKey, CloudflareLocation: opts.Config.CloudflareLocation,
+	}
 	identify := &handler.IdentifyHandler{IngestLimits: projectLimits, Identity: a.Identity}
 	answers := handler.NewAnswers()
 	a.queries = &handler.QueryHandler{CH: a.QueryCH, Usage: a.Usage, PolicyCache: a.Policies, Limiter: limiter, Answers: answers}
@@ -128,7 +130,9 @@ func (a *App) routes(opts *Options, admin *auth.Admin, addressKey []byte, limite
 		r.Get("/project/{projectID}", pages.ProjectDetail)
 		r.Get("/project/{projectID}/{view}", pages.ProjectDetail)
 	})
-	r.Handle("/public/*", staticAssets(http.StripPrefix("/public/", http.FileServerFS(public.Files))))
+	assets := staticAssets(http.FileServerFS(public.Files))
+	r.Handle("/public/*", http.StripPrefix("/public", assets))
+	r.Method(http.MethodGet, scriptPath, assets)
 	r.NotFound(pages.NotFound)
 	return r
 }
@@ -178,7 +182,7 @@ func securityHeaders(next http.Handler) http.Handler {
 func cors(policies *policy.Cache) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ingest := r.URL.Path == "/track" || r.URL.Path == "/identify"
+			ingest := takesEvents(r.URL.Path)
 			restricted := r.URL.Path == "/query" || strings.HasPrefix(r.URL.Path, "/api/")
 			if !ingest && !restricted {
 				next.ServeHTTP(w, r)
@@ -210,6 +214,10 @@ func cors(policies *policy.Cache) func(http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 			if r.Method == http.MethodOptions {
 				w.Header().Set("Access-Control-Allow-Methods", "POST, PUT, GET, OPTIONS, DELETE")
+				if ingest {
+					// The answer never changes, and browsers otherwise ask again every few seconds.
+					w.Header().Set("Access-Control-Max-Age", "86400")
+				}
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -217,6 +225,9 @@ func cors(policies *policy.Cache) func(http.Handler) http.Handler {
 		})
 	}
 }
+
+// scriptPath is where sites load the browser client from. /public/wirelog.js works too.
+const scriptPath = "/wirelog.js"
 
 const erasurePath = "/api/gdpr/users/"
 

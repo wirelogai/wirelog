@@ -6,13 +6,17 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
 const settingPublicURL = "public_url"
 
 // ErrPublicURL is returned for an address that browsers cannot use.
-var ErrPublicURL = errors.New("enter an address such as https://logs.example.com, without a path")
+var ErrPublicURL = errors.New("enter an address such as https://example.com/wl or https://events.example.com, not ending in /public")
+
+// Dots, slashes and escapes that a proxy might read in another way are left out.
+var publicPath = regexp.MustCompile(`^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*$`)
 
 // PublicURL returns the address that browsers send events to, or "" when none is set.
 func (s *InstanceService) PublicURL(ctx context.Context) (string, error) {
@@ -20,13 +24,14 @@ func (s *InstanceService) PublicURL(ctx context.Context) (string, error) {
 }
 
 // SetPublicURL stores the address that browsers send events to. An empty one clears it.
+// The script takes a last /public for its own old location, and would leave it out.
 func (s *InstanceService) SetPublicURL(ctx context.Context, raw string) error {
-	u, err := url.Parse(strings.TrimSuffix(strings.TrimSpace(raw), "/"))
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
 	if err != nil {
 		return ErrPublicURL
 	}
 	address := u.String()
-	if address != "" && (u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" || address != u.Scheme+"://"+u.Host) {
+	if address != "" && (u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" || !publicPath.MatchString(u.Path) || strings.HasSuffix(u.Path, "/public") || address != u.Scheme+"://"+u.Host+u.Path) {
 		return ErrPublicURL
 	}
 	_, err = s.db.ExecContext(ctx, `

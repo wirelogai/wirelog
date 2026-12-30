@@ -84,7 +84,7 @@ the `host` option or, where the client reads the environment, `WIRELOG_HOST`.
 - A client created with `disabled` may omit the host, so tests need no settings.
 - A singleton that exists before setup, such as TypeScript's `wl`, checks the
   host in `init()`, so importing the package never throws.
-- The browser script sends to the origin it was loaded from unless `data-host`
+- The browser script sends to where it was loaded from, path included, unless `data-host`
   is set.
 
 ## Requests and answers

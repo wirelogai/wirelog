@@ -25,15 +25,22 @@ type clientKey struct{}
 type Clients struct {
 	untrusted atomic.Pointer[string]
 	trusted   []*net.IPNet
+	// privatePeers trusts whoever connects from a private address, but not the
+	// private addresses in the header: a visitor can arrive at the proxy through
+	// Docker's gateway, and would then choose the address before it.
+	privatePeers bool
 }
 
-// NewClients trusts the forwarding headers of these peers.
-func NewClients(trustedProxies []*net.IPNet) *Clients { return &Clients{trusted: trustedProxies} }
+// NewClients trusts the forwarding headers of these peers, and with privatePeers
+// those of every direct peer on a private network.
+func NewClients(trustedProxies []*net.IPNet, privatePeers bool) *Clients {
+	return &Clients{trusted: trustedProxies, privatePeers: privatePeers}
+}
 
 // Resolve is the middleware that ClientIP and the other functions here rely on.
 func (c *Clients) Resolve(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		info := resolveClient(r, c.trusted)
+		info := c.resolve(r)
 		if !info.viaProxy && r.Header.Get("X-Forwarded-For") != "" {
 			c.noteUntrusted(info.ip)
 		}
@@ -58,13 +65,13 @@ func (c *Clients) noteUntrusted(peer string) {
 		return
 	}
 	log.Printf("WARNING: %s sends X-Forwarded-For but is not a trusted proxy, so everyone behind it counts as one address. "+
-		"Do you run a reverse proxy there? Then set WIRELOG_TRUSTED_PROXIES to its address. If not, ignore this: any caller can send that header", ip)
+		"Do you run a reverse proxy there? Then set WIRELOG_TRUSTED_PROXIES to its address, or to private. If not, ignore this: any caller can send that header", ip)
 }
 
 func clientFrom(r *http.Request) clientInfo {
 	info, ok := r.Context().Value(clientKey{}).(clientInfo)
 	if !ok {
-		return resolveClient(r, nil)
+		return new(Clients).resolve(r)
 	}
 	return info
 }
@@ -95,18 +102,18 @@ func ViaTrustedProxy(r *http.Request) bool { return clientFrom(r).viaProxy }
 // IsHTTPS reports whether the caller used HTTPS, directly or through a trusted proxy.
 func IsHTTPS(r *http.Request) bool { return clientFrom(r).https }
 
-func resolveClient(r *http.Request, trusted []*net.IPNet) clientInfo {
+func (c *Clients) resolve(r *http.Request) clientInfo {
 	info := clientInfo{ip: r.RemoteAddr, https: r.TLS != nil}
 	peer := parseIP(r.RemoteAddr)
 	if peer == nil {
 		return info
 	}
 	info.ip = peer.String()
-	if !isTrusted(peer, trusted) {
+	if !isTrusted(peer, c.trusted) && (!c.privatePeers || !peer.IsPrivate() && !peer.IsLoopback()) {
 		return info
 	}
 	info.viaProxy = true
-	info.ip = forwardedIP(r, peer, trusted)
+	info.ip = forwardedIP(r, peer, c.trusted)
 	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
 	if proto = strings.TrimSpace(proto); proto != "" {
 		info.https = strings.EqualFold(proto, "https")

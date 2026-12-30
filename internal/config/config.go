@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,10 +35,16 @@ type Config struct {
 	BackupInterval time.Duration
 	BackupRetain   time.Duration
 	Port           int
-	BufferMaxSize  int
-	BufferFlushMs  int
+	// EventsPort serves only what visitors' browsers need; 0 turns it off.
+	EventsPort    int
+	BufferMaxSize int
+	BufferFlushMs int
 	// ClickHouseMemoryMB caps the built-in ClickHouse.
 	ClickHouseMemoryMB int
+	// CloudflareLocation says that Cloudflare is in front, so its headers tell where visitors are.
+	CloudflareLocation bool
+	// TrustPrivatePeers believes the same headers from every peer with a private address.
+	TrustPrivatePeers bool
 }
 
 // Secrets lists everything that must never reach a log.
@@ -55,6 +62,7 @@ var ErrInvalid = errors.New("configuration invalid")
 const (
 	minPasswordLen        = 12
 	defaultPort           = 3000
+	defaultEventsPort     = 3001
 	defaultBufferSize     = 1000
 	defaultBufferFlushMs  = 1000
 	defaultTrustedProxies = "127.0.0.0/8,::1/128"
@@ -93,6 +101,11 @@ func Load() (*Config, error) {
 		BackupInterval:     l.backupInterval(),
 		BackupRetain:       time.Duration(l.number("WIRELOG_BACKUP_RETAIN_DAYS", defaultRetainDays, maxRetainDays)) * day,
 		ClickHouseMemoryMB: l.number("WIRELOG_CLICKHOUSE_MEMORY_MB", defaultMemoryMB, maxMemoryMB),
+		EventsPort:         l.eventsPort(),
+		CloudflareLocation: l.cloudflareLocation(),
+	}
+	if c.EventsPort == c.Port {
+		l.problemf("PORT and WIRELOG_EVENTS_PORT must differ")
 	}
 	if c.Bucket != nil && c.ClickHouseURL != "" {
 		l.problemf("backups need the built-in ClickHouse: unset CLICKHOUSE_URL or the WIRELOG_BUCKET_ settings")
@@ -103,11 +116,7 @@ func Load() (*Config, error) {
 	if len(c.AdminPassword) < minPasswordLen {
 		l.problemf("WIRELOG_ADMIN_PASSWORD is required and must have at least %d characters", minPasswordLen)
 	}
-	proxies, err := middleware.ParseCIDRs(l.str("WIRELOG_TRUSTED_PROXIES", defaultTrustedProxies))
-	if err != nil {
-		l.problemf("WIRELOG_TRUSTED_PROXIES: %v", err)
-	}
-	c.TrustedProxies = proxies
+	c.TrustedProxies, c.TrustPrivatePeers = l.trustedProxies()
 
 	if len(l.problems) > 0 {
 		return c, fmt.Errorf("%w: %s", ErrInvalid, strings.Join(l.problems, "; "))
@@ -140,6 +149,39 @@ func (l *loader) number(name string, fallback, limit int) int {
 		return fallback
 	}
 	return n
+}
+
+func (l *loader) eventsPort() int {
+	const name = "WIRELOG_EVENTS_PORT"
+	if os.Getenv(name) == "0" {
+		return 0
+	}
+	return l.number(name, defaultEventsPort, maxPort)
+}
+
+func (l *loader) cloudflareLocation() bool {
+	const name = "WIRELOG_VISITOR_LOCATION"
+	switch os.Getenv(name) {
+	case "":
+		return false
+	case "cloudflare":
+		return true
+	default:
+		l.problemf("%s must be cloudflare, or empty", name)
+		return false
+	}
+}
+
+// trustedProxies reads a list of networks, and whether the word "private" is in it.
+func (l *loader) trustedProxies() ([]*net.IPNet, bool) {
+	const name = "WIRELOG_TRUSTED_PROXIES"
+	parts := strings.Split(l.str(name, defaultTrustedProxies), ",")
+	networks := slices.DeleteFunc(slices.Clone(parts), func(part string) bool { return strings.TrimSpace(part) == "private" })
+	proxies, err := middleware.ParseCIDRs(strings.Join(networks, ","))
+	if err != nil {
+		l.problemf("%s: %v", name, err)
+	}
+	return proxies, len(networks) < len(parts)
 }
 
 // secret reads name, or the file that name_FILE points to.
