@@ -289,3 +289,53 @@ func TestFailingSinceTracksFailureStreak(t *testing.T) {
 	require.NoError(t, buf.Flush(context.Background()))
 	assert.True(t, buf.FailingSince().IsZero())
 }
+
+func TestPushBacksOffAfterFailedFlush(t *testing.T) {
+	var attempts atomic.Int32
+	buf := newBuffer(2, time.Hour, func(context.Context, []int) error {
+		attempts.Add(1)
+		return errTestFlush
+	})
+	defer buf.Shutdown(context.Background())
+
+	require.NoError(t, buf.Push(1, 2))
+	assert.Equal(t, int32(1), attempts.Load())
+
+	// Subsequent pushes within the backoff window must not hammer onFlush.
+	require.NoError(t, buf.Push(3, 4))
+	require.NoError(t, buf.Push(5, 6))
+	assert.Equal(t, int32(1), attempts.Load())
+	assert.Equal(t, 6, buf.Len())
+
+	// Explicit Flush ignores backoff.
+	require.ErrorIs(t, buf.Flush(t.Context()), errTestFlush)
+	assert.Equal(t, int32(2), attempts.Load())
+}
+
+func TestFailedBacklogRetriesInBatchChunks(t *testing.T) {
+	var sizes []int
+	var flushed []int
+	failFirst := true
+	buf := newBuffer(3, time.Hour, func(_ context.Context, items []int) error {
+		sizes = append(sizes, len(items))
+		if failFirst {
+			failFirst = false
+			return errTestFlush
+		}
+		flushed = append(flushed, items...)
+		return nil
+	})
+	defer buf.Shutdown(context.Background())
+
+	// First flush fails with 4 items, then 3 more arrive during backoff.
+	require.NoError(t, buf.Push(1, 2, 3, 4))
+	require.NoError(t, buf.Push(5, 6, 7))
+	assert.Equal(t, []int{4}, sizes)
+
+	// Explicit Flush drains the backlog starting with a single Batch-sized chunk,
+	// preserving item order and clearing the buffer cleanly.
+	require.NoError(t, buf.Flush(t.Context()))
+	assert.Equal(t, []int{4, 3, 4}, sizes)
+	assert.Equal(t, []int{1, 2, 3, 4, 5, 6, 7}, flushed)
+	assert.Zero(t, buf.Len())
+}

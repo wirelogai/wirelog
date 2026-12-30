@@ -300,7 +300,7 @@ Any site may call `/track` and `/identify`, and load `/public/*`. `/query` and `
 
 ## Error Format
 
-All API errors return JSON: `{"error": "message"}` with appropriate HTTP status codes. Common codes: 400 (bad request), 401 (missing/invalid auth), 403 (insufficient scope, origin not allowed, or key limit reached), 404 (not found), 413 (payload too large), 429 (rate limit exceeded -- `Retry-After` says when the limit that refused the request starts again -- or too many queries running, with `Retry-After: 5`), 503 (feature disabled, not accepting events, which includes `Retry-After: 60`, or, with `Retry-After: 5`, starting, stopping, or a `/track` or `/identify` body that came too slowly or did not fit in memory), 504 (query timed out).
+All API errors return JSON: `{"error": "message"}` with appropriate HTTP status codes. Common codes: 400 (bad request), 401 (missing/invalid auth), 403 (insufficient scope, origin not allowed, or key limit reached), 404 (not found), 413 (payload too large), 429 (rate limit exceeded -- `Retry-After` says when the limit that refused the request starts again -- or too many queries running, with `Retry-After: 5`), 503 (feature disabled, not accepting events, which includes `Retry-After: 60`, or, with `Retry-After: 5`, starting, stopping, a query that needs more memory than is free right now, or a `/track` or `/identify` body that came too slowly or did not fit in memory), 504 (query timed out).
 
 ## Keeping This Document Updated
 

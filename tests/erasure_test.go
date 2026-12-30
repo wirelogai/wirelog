@@ -252,6 +252,23 @@ func TestErasure_AppliedAgainAfterRestore(t *testing.T) {
 	assert.Empty(t, older, "a later backup already lacks the user")
 }
 
+// Sessions are looked up 5,000 at a time. The last page must go as well.
+func TestErasure_DeletesEveryPageOfSessions(t *testing.T) {
+	deps := setupDeps(t)
+	ctx := t.Context()
+	project := createTestProject(t, deps, "Test Project")
+	require.NoError(t, deps.CH.Exec(ctx, `
+		INSERT INTO events (project_id, insert_id, event_type, user_id, session_id, time, _server_time)
+		SELECT ?, toString(number), 'seen', if(number < 10001, 'erased', 'kept'), concat('s', toString(number)), now64(3) - 60, now64(3) - 60
+		FROM numbers(10003)
+	`, project.ID))
+	requireStored(t, deps, project.ID, 10_003, "events", "events_by_user", "sessions_agg")
+
+	_, err := deps.Erasures.Erase(ctx, project.ID, "erased")
+	require.NoError(t, err)
+	requireStored(t, deps, project.ID, 2, "events", "events_by_user", "sessions_agg")
+}
+
 func TestErasure_InterruptedIsRetriedBySweep(t *testing.T) {
 	deps := setupDeps(t)
 	ctx := t.Context()

@@ -106,7 +106,7 @@ func (l *IngestLimits) read(w http.ResponseWriter, r *http.Request) *ingestReque
 		in.network = middleware.ClientNetwork(r)
 	}
 	l.bodies.receiving(in)
-	in.body, err = io.ReadAll(io.LimitReader(countedBody{r.Body, in}, int64(pol.MaxRequestBytes)+1))
+	in.body, err = readBody(countedBody{r.Body, in}, r.ContentLength, pol.MaxRequestBytes, in.network == "")
 	l.bodies.received(in, err == nil && len(in.body) <= pol.MaxRequestBytes)
 	switch {
 	case errors.Is(err, errBusy), errors.Is(err, os.ErrDeadlineExceeded):
@@ -126,6 +126,42 @@ func (l *IngestLimits) read(w http.ResponseWriter, r *http.Request) *ingestReque
 func busy(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "5")
 	http.Error(w, `{"error":"not accepting events right now"}`, http.StatusServiceUnavailable)
+}
+
+// readBody reads at most limit+1 bytes (the extra byte detects oversized bodies),
+// pre-sizing the slice from Content-Length to avoid repeated slice-doubling copies.
+// Untrusted (public-key) callers are capped to smallBody on initial allocation so a
+// spoofed Content-Length cannot pre-allocate memory before bytes arrive.
+func readBody(r io.Reader, contentLength int64, limit int, trusted bool) ([]byte, error) {
+	lr := io.LimitReader(r, int64(limit)+1)
+	if contentLength <= 0 {
+		return io.ReadAll(lr) //nolint:wrapcheck // caller inspects io/deadline errors directly
+	}
+	maxInitial := smallBody
+	if trusted {
+		maxInitial = limit + 1
+	}
+	initial := int(min(contentLength+1, int64(maxInitial)))
+	buf := make([]byte, 0, initial)
+	for {
+		if len(buf) == cap(buf) {
+			nextCap := min(cap(buf)*2, limit+1)
+			if nextCap == cap(buf) {
+				return buf, nil
+			}
+			grown := make([]byte, len(buf), nextCap)
+			copy(grown, buf)
+			buf = grown
+		}
+		n, err := lr.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return buf, nil
+			}
+			return buf, err //nolint:wrapcheck // caller inspects io/deadline errors directly
+		}
+	}
 }
 
 // allow counts a request against its project's limits, and answers when it is over one.

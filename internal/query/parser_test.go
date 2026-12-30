@@ -823,7 +823,7 @@ func TestCompile_Funnel(t *testing.T) {
 	assert.Contains(t, c.SQL, "FROM events FINAL")
 	assert.Contains(t, c.SQL, "device_user_map FINAL")
 	assert.Contains(t, c.SQL, "event_type IN ('signup', 'activate', 'purchase')")
-	assert.Contains(t, c.SQL, "['signup', 'activate', 'purchase'],")
+	assert.Contains(t, c.SQL, "[toUInt8(1), toUInt8(2), toUInt8(3)],")
 }
 
 func TestCompile_FunnelExcludeBetweenSteps(t *testing.T) {
@@ -832,7 +832,8 @@ func TestCompile_FunnelExcludeBetweenSteps(t *testing.T) {
 	c, err := Compile(q, "test-id", 100, 0)
 	require.NoError(t, err)
 	assert.Contains(t, c.SQL, "arrayExists")
-	assert.Contains(t, c.SQL, "x.2 IN ('support_ticket')")
+	assert.Contains(t, c.SQL, "event_type = 'support_ticket', toUInt8(3)")
+	assert.Contains(t, c.SQL, "x.2 IN (toUInt8(3))")
 }
 
 func TestCompile_Retention(t *testing.T) {
@@ -842,7 +843,6 @@ func TestCompile_Retention(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "retention", c.Mode)
 	assert.Contains(t, c.SQL, "cohorts")
-	assert.Contains(t, c.SQL, "WITH identity_events")
 	assert.Contains(t, c.SQL, "device_user_map FINAL")
 	assert.Contains(t, c.SQL, "event_type = 'signup'")
 	assert.Contains(t, c.SQL, "cohort_week")
@@ -970,7 +970,7 @@ func TestCompile_Lifecycle(t *testing.T) {
 	c, err := Compile(q, "test-id", 100, 0)
 	require.NoError(t, err)
 	assert.Equal(t, "lifecycle", c.Mode)
-	assert.Contains(t, c.SQL, "active_status")
+	assert.Contains(t, c.SQL, "lifecycle_rows")
 	assert.Contains(t, c.SQL, "'Dormant'")
 	assert.Contains(t, c.SQL, "period_activity")
 }
@@ -1028,8 +1028,8 @@ func TestCompile_EventUserLastSessionFieldJoin(t *testing.T) {
 	require.NoError(t, err)
 	c, err := Compile(q, "test-id", 100, 0)
 	require.NoError(t, err)
-	assert.Contains(t, c.SQL, "FROM sessions_agg AS sa FINAL")
-	assert.Contains(t, c.SQL, "row_number() OVER")
+	assert.Contains(t, c.SQL, "FROM sessions_agg AS sa")
+	assert.Contains(t, c.SQL, "argMax(sess.region, tuple(sess.max_time, sess.min_time, sess.session_id))")
 	assert.Contains(t, c.SQL, "uls.region = 'DE'")
 }
 
@@ -1077,7 +1077,8 @@ func TestCompile_EventLatestUsesIdentityAndProfileJoins(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, c.SQL, "device_user_map FINAL")
-	assert.Contains(t, c.SQL, "LEFT JOIN user_profiles AS uprof FINAL")
+	assert.Contains(t, c.SQL, "FROM user_profiles FINAL WHERE project_id = {projectID:UUID}")
+	assert.Contains(t, c.SQL, ") AS uprof")
 	assert.Contains(t, c.SQL, "uprof.email_domain = 'example.com'")
 }
 
@@ -1119,7 +1120,8 @@ func TestCompile_FunnelUserFieldJoin(t *testing.T) {
 	require.NoError(t, err)
 	c, err := Compile(q, "test-id", 100, 0)
 	require.NoError(t, err)
-	assert.Contains(t, c.SQL, "user_profiles AS uprof FINAL")
+	assert.Contains(t, c.SQL, "FROM user_profiles FINAL WHERE project_id = {projectID:UUID}")
+	assert.Contains(t, c.SQL, ") AS uprof")
 	assert.Contains(t, c.SQL, "uprof.email_domain = 'example.com'")
 }
 
@@ -1137,7 +1139,8 @@ func TestCompile_PathUserFieldJoin(t *testing.T) {
 	require.NoError(t, err)
 	c, err := Compile(q, "test-id", 100, 0)
 	require.NoError(t, err)
-	assert.Contains(t, c.SQL, "user_profiles AS uprof FINAL")
+	assert.Contains(t, c.SQL, "FROM user_profiles FINAL WHERE project_id = {projectID:UUID}")
+	assert.Contains(t, c.SQL, ") AS uprof")
 	assert.Contains(t, c.SQL, "uprof.email_domain = 'example.com'")
 }
 
@@ -1146,7 +1149,8 @@ func TestCompile_SessionUserFieldJoin(t *testing.T) {
 	require.NoError(t, err)
 	c, err := Compile(q, "test-id", 100, 0)
 	require.NoError(t, err)
-	assert.Contains(t, c.SQL, "user_profiles AS uprof FINAL")
+	assert.Contains(t, c.SQL, "FROM user_profiles FINAL WHERE project_id = {projectID:UUID}")
+	assert.Contains(t, c.SQL, ") AS uprof")
 	assert.Contains(t, c.SQL, "uprof.email_domain = 'example.com'")
 }
 
@@ -1156,7 +1160,7 @@ func TestCompile_SessionUserLastSessionFieldJoin(t *testing.T) {
 	c, err := Compile(q, "test-id", 100, 0)
 	require.NoError(t, err)
 	assert.Contains(t, c.SQL, "uls.utm_source = 'google'")
-	assert.Contains(t, c.SQL, "FROM sessions_agg AS sa FINAL")
+	assert.Contains(t, c.SQL, "FROM sessions_agg AS sa")
 }
 
 func TestCompile_UsersUserScalarAliasField(t *testing.T) {
@@ -1178,7 +1182,8 @@ func TestCompile_EventListUserProfileJoinQualifiesEventColumns(t *testing.T) {
 			c, err := Compile(q, "test-id", 100, 0)
 			require.NoError(t, err)
 			assert.Equal(t, "list", c.Mode)
-			assert.Contains(t, c.SQL, "LEFT JOIN user_profiles AS uprof FINAL")
+			assert.Contains(t, c.SQL, "FROM user_profiles FINAL WHERE project_id = {projectID:UUID}")
+			assert.Contains(t, c.SQL, ") AS uprof")
 			assert.Contains(t, c.SQL, "uprof.email = 'alice@example.com'")
 			assert.Contains(t, c.SQL, "events.user_id AS user_id")
 			assert.Contains(t, c.SQL, "events.device_id AS device_id")
@@ -1195,6 +1200,27 @@ func TestCompile_Formula(t *testing.T) {
 	assert.Equal(t, "formula", c.Mode)
 	assert.Contains(t, c.SQL, "countIf")
 	assert.Contains(t, c.SQL, "value")
+}
+
+func TestCompileWithOptions_LowMemoryMapDedup(t *testing.T) {
+	qMap, err := Parse("* | last 30d | count by event_properties.version | top 20")
+	require.NoError(t, err)
+
+	low, err := CompileWithOptions(qMap, "test-id", 100, 0, CompileOptions{LowMemory: true})
+	require.NoError(t, err)
+	assert.Contains(t, low.SQL, "WITH _wl_resent AS MATERIALIZED")
+
+	high, err := CompileWithOptions(qMap, "test-id", 100, 0, CompileOptions{LowMemory: false})
+	require.NoError(t, err)
+	assert.NotContains(t, high.SQL, "_wl_resent")
+	assert.Contains(t, high.SQL, "FROM events FINAL")
+
+	qScalar, err := Parse("* | last 30d | count by event_type")
+	require.NoError(t, err)
+	lowScalar, err := CompileWithOptions(qScalar, "test-id", 100, 0, CompileOptions{LowMemory: true})
+	require.NoError(t, err)
+	assert.NotContains(t, lowScalar.SQL, "_wl_resent")
+	assert.Contains(t, lowScalar.SQL, "FROM events FINAL")
 }
 
 func TestCompile_FormulaUniqueUsesIdentityStitching(t *testing.T) {

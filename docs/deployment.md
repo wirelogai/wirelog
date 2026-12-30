@@ -4,7 +4,7 @@ WireLog is one container. It runs its own ClickHouse for events and SQLite for e
 
 ## What You Need
 
-- Docker, and about **2 GB of free memory**. A new instance needs about 200 MB, and one with millions of events about 500 MB. Large queries use more, up to a [limit](#memory).
+- Docker, and **512 MB to 2 GB of free memory**. A new instance uses about 70 MB, and one with a million events about 200 MB. Loads and large queries use more, up to a [limit](#memory) that you can lower for a small server.
 - A disk for `/data`. WireLog stops accepting events when less than 1 GB is free (or a tenth of the disk, if that is smaller).
 - A bucket for backups: Cloudflare R2, Amazon S3, or another S3-compatible store with conditional writes (`If-Match` and `If-None-Match`). Without a bucket WireLog runs, but its data exists only on that disk.
 
@@ -77,7 +77,9 @@ Limits on request rates, sizes, and queries are policies, not settings. See [`po
 
 ### Memory
 
-`WIRELOG_CLICKHOUSE_MEMORY_MB` limits ClickHouse; the server around it needs about 100 MB more. When a query needs more than the limit it fails with an error, and events are still stored. If you also set a container memory limit, make it at least 512 MB larger than this setting, or the kernel may kill the container during a large query.
+`WIRELOG_CLICKHOUSE_MEMORY_MB` limits ClickHouse. The server around it uses about 30 MB at rest, and more while it takes in many large requests. When a query needs more than the limit it fails with an error, and events are still stored. If you also set a container memory limit, make it at least 256 MB larger than this setting, or the kernel may kill the container during a large query.
+
+On a small server, set it to `512`. WireLog then uses fewer threads and smaller buffers, moves large sorts and groupings to the disk, and, below 1024, runs one query at a time. With that setting, 1.1 million events loaded in 40 seconds, and ordinary queries over all of them took up to a second. With `2048` or more, ClickHouse works at full speed.
 
 Backups and restores need far less than the default. Restoring 24 million events, 6 GB on disk, took ClickHouse 560 MB. A container can still show as full in `docker stats`, because files that were read stay cached until something needs the memory. `docker top` and `ps` show up to 500 MB more for ClickHouse than it needs: they count its program file, which is on the disk too.
 

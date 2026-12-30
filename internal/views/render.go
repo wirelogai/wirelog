@@ -7,33 +7,39 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"sync"
 	"time"
 )
 
 //go:embed templates/*
 var templateFS embed.FS
 
-//nolint:gochecknoglobals // parsed templates are loaded once at startup
-var templates *template.Template
+//nolint:gochecknoglobals // parsed templates are loaded lazily on first render
+var (
+	templatesOnce sync.Once
+	templates     *template.Template
+)
 
-//nolint:gochecknoglobals // template functions registered once at startup
+//nolint:gochecknoglobals // template functions registered once on first render
 var funcMap = template.FuncMap{
 	"timeAgo":   timeAgo,
 	"timeUntil": timeUntil,
 }
 
-//nolint:gochecknoinits // template parsing must happen at package init time
-func init() {
-	var err error
-	templates, err = template.New("").Funcs(funcMap).ParseFS(templateFS, "templates/*.html")
-	if err != nil {
-		log.Fatalf("Failed to parse templates: %v", err)
-	}
+func loadTemplates() *template.Template {
+	templatesOnce.Do(func() {
+		var err error
+		templates, err = template.New("").Funcs(funcMap).ParseFS(templateFS, "templates/*.html")
+		if err != nil {
+			log.Fatalf("Failed to parse templates: %v", err)
+		}
+	})
+	return templates
 }
 
 // Render executes the named template and writes the output to w.
 func Render(w io.Writer, name string, data any) {
-	err := templates.ExecuteTemplate(w, name+".html", data)
+	err := loadTemplates().ExecuteTemplate(w, name+".html", data)
 	if err != nil {
 		log.Printf("Template error (%s): %v", name, err)
 	}

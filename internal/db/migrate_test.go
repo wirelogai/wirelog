@@ -69,6 +69,7 @@ func TestEveryViewIsExpected(t *testing.T) {
 	t.Parallel()
 	expected, err := expectedTables(chMigrations, "chmigrations/", []string{
 		"001_init.sql", "002_promoted_page_fields.sql", "003_path_clean.sql", "004_choice_exposures.sql",
+		"005_protected_properties.sql", "006_sessions_agg_merge_settings.sql",
 	})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{

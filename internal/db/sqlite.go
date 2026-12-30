@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
 const (
-	sqliteMaxConns = 8
-	sqliteFileMode = 0o600
+	sqliteMaxConns    = 8
+	sqliteIdleConns   = 1
+	sqliteConnMaxIdle = 30 * time.Second
+	sqliteFileMode    = 0o600
 )
 
 var errDamaged = errors.New("wirelog.db failed its integrity check")
@@ -44,6 +47,9 @@ func OpenSQLite(ctx context.Context, path string) (*sql.DB, error) {
 			"journal_mode(WAL)",
 			"foreign_keys(ON)",
 			"trusted_schema(OFF)",
+			// wirelog.db only stores metadata (projects, keys, policies, dashboards);
+			// cap each connection's page cache at 512 KiB instead of the 2 MiB default.
+			"cache_size(-512)",
 		},
 	}
 	dsn := url.URL{Scheme: "file", OmitHost: true, Path: path, RawQuery: options.Encode()}
@@ -52,7 +58,10 @@ func OpenSQLite(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	database.SetMaxOpenConns(sqliteMaxConns)
-	database.SetMaxIdleConns(sqliteMaxConns)
+	// Keep one warm connection for steady traffic and drop burst connections
+	// right away so their SQLite page caches are not held at rest.
+	database.SetMaxIdleConns(sqliteIdleConns)
+	database.SetConnMaxIdleTime(sqliteConnMaxIdle)
 	err = database.PingContext(ctx)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("open sqlite %s: %w", path, err), database.Close())

@@ -45,6 +45,8 @@ type QueryHandler struct {
 
 	slots    querySlots
 	metering sync.WaitGroup
+	// LowMemory adapts SQL shapes and concurrency for instances below 1024 MB.
+	LowMemory bool
 }
 
 // Wait blocks until queries that already ran have been counted.
@@ -113,7 +115,11 @@ func (h *QueryHandler) Handle(w http.ResponseWriter, r *http.Request) {
 // answer runs a query when a slot is free. The slot is free again before the
 // answer is sent, so a slow reader doesn't hold it.
 func (h *QueryHandler) answer(r *http.Request, projectID string, req QueryRequest, parsed *query.Query) (contentType string, body []byte, err error) {
-	release, err := h.slots.acquire(r.Context(), projectID)
+	serverSlots := queriesAtOnce
+	if h.LowMemory {
+		serverSlots = queriesAtOnceLowMem
+	}
+	release, err := h.slots.acquireWithLimit(r.Context(), projectID, serverSlots)
 	if err != nil {
 		return "", nil, err
 	}
@@ -136,7 +142,7 @@ func (h *QueryHandler) answer(r *http.Request, projectID string, req QueryReques
 		return "text/markdown; charset=utf-8", []byte(choicePacketMarkdown(packet)), nil
 	}
 
-	compiled, err := query.Compile(parsed, projectID, req.Limit, req.Offset)
+	compiled, err := query.CompileWithOptions(parsed, projectID, req.Limit, req.Offset, query.CompileOptions{LowMemory: h.LowMemory})
 	if err != nil {
 		return "", nil, &queryError{"compile error: " + err.Error(), http.StatusBadRequest}
 	}
@@ -185,7 +191,7 @@ func writeQueryFailure(w http.ResponseWriter, projectID string, err error) {
 		log.Printf("query failed (project=%s): %q", projectID, db.LogText(err)) //nolint:gosec // quoted
 		known = &queryError{"query failed", http.StatusInternalServerError}
 	}
-	if known.status == http.StatusTooManyRequests {
+	if known.status == http.StatusTooManyRequests || known.status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "5")
 	}
 	writeQueryError(w, known.status, known.message)
@@ -472,7 +478,10 @@ func choiceResults(parsed *query.Query) (choiceQuery, bool) {
 
 func (c *choiceQuery) run(ctx context.Context, ch driver.Conn, projectID, environment string) (*service.ChoiceResultPacket, error) {
 	results := &service.ChoiceResultsService{CH: ch}
-	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickHouseSettings(nil)))
+	// Conversion outcomes filter an exact event_type on events FINAL.
+	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickHouseSettings(&query.CompiledQuery{
+		Hints: query.ExecutionHints{DisableSkipIndexesUnderFinal: true},
+	})))
 	packet, err := results.Results(ctx, projectID, environment, c.key, c.conversionEvent, c.unit, c.window)
 	if err != nil {
 		return nil, fmt.Errorf("choice results: %w", err)

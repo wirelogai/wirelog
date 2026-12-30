@@ -72,7 +72,7 @@ func (e *eventStore) purge(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, purgeTimeout)
 	defer cancel()
 	for _, table := range tables {
-		err = e.conn.Exec(ctx, "ALTER TABLE "+chserver.Database+"."+quoteName(table)+" APPLY DELETED MASK SETTINGS mutations_sync = 1")
+		err = e.conn.Exec(ctx, "ALTER TABLE "+chserver.Database+"."+quoteName(table)+" APPLY DELETED MASK SETTINGS mutations_sync = 1, max_threads = 1, max_block_size = 8192")
 		if err != nil {
 			return fmt.Errorf("remove deleted rows from the files of %s: %w", table, err)
 		}

@@ -7,6 +7,7 @@
 #   scripts/test-runtime.sh                        everything
 #   scripts/test-runtime.sh ./internal/backup ...  go test arguments
 #   SHARDS=4                                       optional
+#   TEST_SMALL_SERVER=1                            optional, with the settings for 512 MB
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -15,7 +16,7 @@ docker build -q -f scripts/runtime-test/Dockerfile --target gotest -t "$image" .
 
 run=(docker run --rm --name "wlrt-gotest-$$" --init
   -v "$PWD":/src:ro -v wlrt-gomod:/go/pkg/mod -v wlrt-gobuild:/root/.cache/go-build
-  -e TEST_CLICKHOUSE_URL=builtin -e SHARDS="${SHARDS:-4}" "$image")
+  -e TEST_CLICKHOUSE_URL=builtin -e SHARDS="${SHARDS:-4}" -e TEST_SMALL_SERVER "$image")
 if [[ $# -gt 0 ]]; then
   exec "${run[@]}" go test -count=1 -race -tags runtimetest -timeout 5m "$@"
 fi

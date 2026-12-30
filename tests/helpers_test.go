@@ -140,6 +140,9 @@ func setupServer(t *testing.T, change func(*app.Options)) *testDeps {
 		BufferMaxSize: 1000,
 		BufferFlushMs: int(time.Hour.Milliseconds()), // tests flush themselves
 	}}
+	if os.Getenv("TEST_SMALL_SERVER") != "" { // every test, with the queries of a small server
+		opts.Config.ClickHouseMemoryMB = 512
+	}
 	change(opts)
 	deps := startServer(t, opts)
 	t.Cleanup(func() { require.NoError(t, deps.Close(context.Background())) })

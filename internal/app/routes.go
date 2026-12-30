@@ -3,10 +3,13 @@ package app
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
+	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"wirelog/internal/auth"
@@ -46,7 +49,8 @@ func (a *App) routes(opts *Options, admin *auth.Admin, addressKey []byte, limite
 	}
 	identify := &handler.IdentifyHandler{IngestLimits: projectLimits, Identity: a.Identity}
 	answers := handler.NewAnswers()
-	a.queries = &handler.QueryHandler{CH: a.QueryCH, Usage: a.Usage, PolicyCache: a.Policies, Limiter: limiter, Answers: answers}
+	lowMemory := opts.Config.ClickHouseMemoryMB > 0 && opts.Config.ClickHouseMemoryMB < 1024
+	a.queries = &handler.QueryHandler{CH: a.QueryCH, Usage: a.Usage, PolicyCache: a.Policies, Limiter: limiter, Answers: answers, LowMemory: lowMemory}
 	dashboards := &handler.DashboardHandler{Dashboards: service.NewDashboardService(a.DB), Limiter: limiter, Answers: answers}
 	gdpr := &handler.GDPRHandler{Erasures: a.Erasures, Limiter: limiter}
 	projects := &handler.ProjectHandler{Projects: a.Projects, Usage: a.Usage, CH: a.CH, Gate: a.gate}
@@ -141,24 +145,50 @@ func writeText(w http.ResponseWriter, text string) {
 	_, _ = w.Write([]byte(text)) //nolint:errcheck // the caller hung up; nothing to do
 }
 
-// staticAssets lets other sites load the browser client. Files in the binary have
-// no modification time, so browsers check for changes with a tag for all of them.
+// staticAssets lets other sites load the browser client. Paths are those in public/. Files in the binary have
+// no modification time, so browsers check for changes with a per-file tag computed
+// on first request rather than reading every embedded asset at start-up.
 func staticAssets(next http.Handler) http.Handler {
-	hash := sha256.New()
-	err := fs.WalkDir(public.Files, ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
+	var (
+		mu    sync.RWMutex
+		etags = make(map[string]string)
+	)
+	etagFor := func(name string) string {
+		if !fs.ValidPath(name) {
+			return ""
 		}
-		content, err := public.Files.ReadFile(path)
-		_, _ = hash.Write(content)
-		return err //nolint:wrapcheck // reported below
-	})
-	if err != nil {
-		panic(err) // unreachable: the files are part of the binary
+		mu.RLock()
+		tag, ok := etags[name]
+		mu.RUnlock()
+		if ok {
+			return tag
+		}
+		f, err := public.Files.Open(name)
+		if err != nil {
+			return ""
+		}
+		defer func() { _ = f.Close() }()
+		info, err := f.Stat()
+		if err != nil || info.IsDir() {
+			return ""
+		}
+		hash := sha256.New()
+		_, err = io.Copy(hash, f)
+		if err != nil {
+			return ""
+		}
+		tag = `"` + hex.EncodeToString(hash.Sum(nil)[:8]) + `"`
+		mu.Lock()
+		etags[name] = tag
+		mu.Unlock()
+		return tag
 	}
-	tag := `"` + hex.EncodeToString(hash.Sum(nil)[:8]) + `"`
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("ETag", tag)
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		tag := etagFor(name)
+		if tag != "" {
+			w.Header().Set("ETag", tag)
+		}
 		w.Header().Set("Cache-Control", "public, max-age=60")
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		next.ServeHTTP(w, r)
@@ -277,12 +307,12 @@ func loggedText(text string) string {
 }
 
 func loggedPath(r *http.Request) string {
-	path := r.URL.EscapedPath()
-	if rest, ok := strings.CutPrefix(path, erasurePath); ok {
+	escaped := r.URL.EscapedPath()
+	if rest, ok := strings.CutPrefix(escaped, erasurePath); ok {
 		if strings.HasSuffix(rest, "/export") {
 			return erasurePath + "[redacted]/export"
 		}
 		return erasurePath + "[redacted]"
 	}
-	return path
+	return escaped
 }

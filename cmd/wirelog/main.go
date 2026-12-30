@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"wirelog/internal/app"
 	"wirelog/internal/config"
 	"wirelog/internal/secret"
 )
@@ -47,6 +48,7 @@ func run(healthcheck bool) int {
 		log.Printf("WireLog cannot start: %v", err)
 		return 1
 	}
+	app.LimitMemory()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

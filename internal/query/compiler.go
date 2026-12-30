@@ -65,6 +65,14 @@ type ExecutionHints struct {
 	DisableSkipIndexesUnderFinal bool
 }
 
+// CompileOptions tunes SQL generation for the instance's memory budget.
+type CompileOptions struct {
+	// LowMemory rewrites Map-reading events FINAL scans to avoid opening every
+	// active part's Map column reader simultaneously, keeping 512 MB instances
+	// well under their memory cap while preserving exact FINAL semantics.
+	LowMemory bool
+}
+
 // CompiledQuery is the output of the compiler: a SQL string, named params, mode, and execution hints.
 type CompiledQuery struct {
 	SQL    string
@@ -760,7 +768,12 @@ func extractStages(q *Query) stages {
 // Compile translates a parsed Query AST into a CompiledQuery containing
 // ClickHouse SQL, bind parameters, and the result mode.
 func Compile(q *Query, projectID string, defaultLimit, defaultOffset int) (*CompiledQuery, error) {
-	compiled, err := compileSource(q, projectID, defaultLimit, defaultOffset)
+	return CompileWithOptions(q, projectID, defaultLimit, defaultOffset, CompileOptions{})
+}
+
+// CompileWithOptions translates a parsed Query AST using the given options.
+func CompileWithOptions(q *Query, projectID string, defaultLimit, defaultOffset int, opts CompileOptions) (*CompiledQuery, error) {
+	compiled, err := compileSource(q, projectID, defaultLimit, defaultOffset, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -770,7 +783,7 @@ func Compile(q *Query, projectID string, defaultLimit, defaultOffset int) (*Comp
 	return compiled, nil
 }
 
-func compileSource(q *Query, projectID string, defaultLimit, defaultOffset int) (*CompiledQuery, error) {
+func compileSource(q *Query, projectID string, defaultLimit, defaultOffset int, opts CompileOptions) (*CompiledQuery, error) {
 	if defaultLimit <= 0 {
 		defaultLimit = 100
 	}
@@ -778,31 +791,31 @@ func compileSource(q *Query, projectID string, defaultLimit, defaultOffset int) 
 
 	switch src := q.Source.(type) {
 	case *EventSource:
-		compiled, err := compileEvent(q, src, projectID, defaultLimit, defaultOffset)
+		compiled, err := compileEvent(q, src, projectID, defaultLimit, defaultOffset, opts)
 		if err != nil {
 			return nil, err
 		}
 		applyFinalExecutionHints(compiled, q, src.EventType != "")
 		return compiled, nil
 	case *FunnelSource:
-		return compileFunnel(q, src, projectID)
+		return compileFunnel(q, src, projectID, opts)
 	case *RetentionSource:
-		return compileRetention(q, src, projectID)
+		return compileRetention(q, src, projectID, opts)
 	case *PathSource:
-		return compilePath(q, src, projectID)
+		return compilePath(q, src, projectID, opts)
 	case *SessionSource:
 		return compileSession(q, projectID, defaultLimit)
 	case *LifecycleSource:
-		return compileLifecycle(q, src, projectID)
+		return compileLifecycle(q, src, projectID, opts)
 	case *StickinessSource:
-		compiled, err := compileStickiness(q, src, projectID)
+		compiled, err := compileStickiness(q, src, projectID, opts)
 		if err != nil {
 			return nil, err
 		}
 		applyFinalExecutionHints(compiled, q, true)
 		return compiled, nil
 	case *UserSource:
-		compiled, err := compileUser(q, src, projectID, defaultLimit)
+		compiled, err := compileUser(q, src, projectID, defaultLimit, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -811,7 +824,7 @@ func compileSource(q *Query, projectID string, defaultLimit, defaultOffset int) 
 	case *UsersSource:
 		return compileUsers(q, projectID, defaultLimit, defaultOffset)
 	case *FormulaSource:
-		return compileFormula(q, src, projectID, defaultLimit)
+		return compileFormula(q, src, projectID, defaultLimit, opts)
 	case *FieldsSource:
 		return compileFields(q, projectID)
 	case *InspectSource:
@@ -1170,10 +1183,12 @@ func sessionFieldAggregateExpr(field string) (string, error) {
 	}
 }
 
-func normalizeSessionFieldSet(fields map[string]struct{}, includeIdentitySeeds bool) (map[string]struct{}, error) {
+func normalizeSessionFieldSet(fields map[string]struct{}, includeMaxTime bool) (map[string]struct{}, error) {
 	out := map[string]struct{}{
 		sessionFieldStartTime: {},
-		sessionFieldEndTime:   {},
+	}
+	if includeMaxTime {
+		out[sessionFieldEndTime] = struct{}{}
 	}
 	for field := range fields {
 		if !isSessionField(field) {
@@ -1185,10 +1200,6 @@ func normalizeSessionFieldSet(fields map[string]struct{}, includeIdentitySeeds b
 		}
 		out[field] = struct{}{}
 	}
-	if includeIdentitySeeds {
-		// Keep scalar availability for stitched session metrics.
-		out[sessionFieldEventCount] = struct{}{}
-	}
 	return out, nil
 }
 
@@ -1198,6 +1209,12 @@ func buildSessionsSubquery(sessionFields map[string]struct{}, includeIdentity bo
 		return "", err
 	}
 
+	sortedFields := make([]string, 0, len(normalizedFields))
+	for field := range normalizedFields {
+		sortedFields = append(sortedFields, field)
+	}
+	sort.Strings(sortedFields)
+
 	selectCols := []string{
 		"sa.project_id",
 		"sa.session_id",
@@ -1205,8 +1222,7 @@ func buildSessionsSubquery(sessionFields map[string]struct{}, includeIdentity bo
 	hasDuration := false
 	hasEventCount := false
 	hasStart := false
-	hasEnd := false
-	for field := range normalizedFields {
+	for _, field := range sortedFields {
 		switch field {
 		case sessionFieldDuration:
 			hasDuration = true
@@ -1216,8 +1232,6 @@ func buildSessionsSubquery(sessionFields map[string]struct{}, includeIdentity bo
 			continue
 		case sessionFieldStartTime:
 			hasStart = true
-		case sessionFieldEndTime:
-			hasEnd = true
 		}
 		col, exprErr := sessionFieldAggregateExpr(field)
 		if exprErr != nil {
@@ -1227,9 +1241,6 @@ func buildSessionsSubquery(sessionFields map[string]struct{}, includeIdentity bo
 	}
 	if !hasStart {
 		selectCols = append(selectCols, "min(sa.min_time) AS min_time")
-	}
-	if !hasEnd {
-		selectCols = append(selectCols, "max(sa.max_time) AS max_time")
 	}
 	if hasDuration {
 		selectCols = append(selectCols, "dateDiff('second', min(sa.min_time), max(sa.max_time)) AS duration")
@@ -1245,9 +1256,12 @@ func buildSessionsSubquery(sessionFields map[string]struct{}, includeIdentity bo
 		)
 	}
 
+	// sessions_agg is AggregatingMergeTree ordered by (project_id, session_id).
+	// GROUP BY with *Merge already folds unmerged parts identically to FINAL,
+	// and omitting FINAL lets optimize_aggregation_in_order stream in O(1) memory.
 	sql := fmt.Sprintf(`SELECT
 	%s
-FROM sessions_agg AS sa FINAL
+FROM sessions_agg AS sa
 WHERE sa.project_id = {projectID:UUID}
 GROUP BY sa.project_id, sa.session_id`, strings.Join(selectCols, ",\n\t"))
 	return sql, nil
@@ -1275,38 +1289,28 @@ func buildUserLastSessionSubquery(fields map[string]struct{}) (string, error) {
 		return "", err
 	}
 
-	var selectAliases []string
+	var argMaxCols []string
 	for _, alias := range aliases {
-		selectAliases = append(selectAliases, "sess."+alias+" AS "+alias)
+		argMaxCols = append(argMaxCols, fmt.Sprintf("argMax(sess.%s, tuple(sess.max_time, sess.min_time, sess.session_id)) AS %s", alias, alias))
 	}
 	selectSuffix := ""
-	if len(selectAliases) > 0 {
-		selectSuffix = ",\n        " + strings.Join(selectAliases, ",\n        ")
-	}
-	finalSuffix := ""
-	if len(aliases) > 0 {
-		finalSuffix = ", " + strings.Join(aliases, ", ")
+	if len(argMaxCols) > 0 {
+		selectSuffix = ",\n    " + strings.Join(argMaxCols, ",\n    ")
 	}
 
-	sql := fmt.Sprintf(`WITH ranked AS (
-    SELECT
-        coalesce(nullIf(sess.first_user_id, ''), nullIf(mapped_user_id, ''), nullIf(sess.first_device_id, '')) AS distinct_id%s,
-        row_number() OVER (
-            PARTITION BY coalesce(nullIf(sess.first_user_id, ''), nullIf(mapped_user_id, ''), nullIf(sess.first_device_id, ''))
-            ORDER BY sess.max_time DESC, sess.min_time DESC, sess.session_id DESC
-        ) AS rn
-    FROM (%s) sess
-    LEFT JOIN (
-        SELECT project_id, device_id, user_id AS mapped_user_id
-        FROM device_user_map FINAL
-        WHERE project_id = {projectID:UUID}
-    ) m
-    ON sess.project_id = m.project_id AND sess.first_device_id = m.device_id AND sess.first_device_id != ''
-    WHERE coalesce(nullIf(sess.first_user_id, ''), nullIf(mapped_user_id, ''), nullIf(sess.first_device_id, '')) != ''
-)
-SELECT distinct_id%s
-FROM ranked
-WHERE rn = 1`, selectSuffix, sessionSQL, finalSuffix)
+	// Each session_id is unique in sess, so argMax over (max_time, min_time, session_id)
+	// picks the exact same latest session as row_number() without sorting every session in memory.
+	sql := fmt.Sprintf(`SELECT
+    coalesce(nullIf(sess.first_user_id, ''), nullIf(mapped_user_id, ''), nullIf(sess.first_device_id, '')) AS distinct_id%s
+FROM (%s) sess
+LEFT JOIN (
+    SELECT device_id, user_id AS mapped_user_id
+    FROM device_user_map FINAL
+    WHERE project_id = {projectID:UUID}
+) m
+ON sess.first_device_id = m.device_id AND sess.first_device_id != ''
+WHERE coalesce(nullIf(sess.first_user_id, ''), nullIf(mapped_user_id, ''), nullIf(sess.first_device_id, '')) != ''
+GROUP BY distinct_id`, selectSuffix, sessionSQL)
 	return sql, nil
 }
 
@@ -1342,7 +1346,7 @@ func collectFieldsFromStages(st *stages, agg *AggregateStage, includeGroupByStag
 // refers to its own columns. A property's column must not take one.
 var usedInSQL = regexp.MustCompile(`^(?i:event_type|event_properties|time|distinct_id|mapped_user_id|null|` +
 	`count|unique_count|total|average|(min|max|median)_value|p9[059]|value|metric|` +
-	`users|level|evts|t\d+|cohort_.*|minute|hour|day|week|month|quarter|year)$`)
+	`users|level|evts|_wl_.*|t\d+|cohort_.*|minute|hour|day|week|month|quarter|year)$`)
 
 // breakdownAlias names the column of a group. It is what the answer shows.
 func breakdownAlias(field string, idx int) string {
@@ -1371,21 +1375,68 @@ func ternaryPrefix(cond bool, value string) string {
 }
 
 type joinNeeds struct {
+	profileCols         map[string]struct{}
 	sessionRefs         map[string]struct{}
 	userLastSessionRefs map[string]struct{}
 	needProfile         bool
 	needSessions        bool
 	needUserLastSession bool
+	needEventMaps       bool
+}
+
+func isEventMapField(field string) bool {
+	f := canonicalizeField(field)
+	return strings.HasPrefix(f, "event_properties.") || strings.HasPrefix(f, "user_properties.")
+}
+
+func addProfileCols(cols map[string]struct{}, field string) {
+	f := canonicalizeField(field)
+	switch {
+	case f == fieldUserEmail:
+		cols["email"] = struct{}{}
+	case f == fieldUserEmailDomain:
+		cols["email_domain"] = struct{}{}
+	case f == fieldUserFirstSeen:
+		cols["first_seen"] = struct{}{}
+	case f == fieldUserLastSeen:
+		cols["last_seen"] = struct{}{}
+	case strings.HasPrefix(f, "user."):
+		cols["user_properties"] = struct{}{}
+		cols["user_properties_num"] = struct{}{}
+	}
+}
+
+func buildUserProfilesSubquery(profileCols map[string]struct{}, extraWhere string) string {
+	cols := make([]string, 0, len(profileCols)+1)
+	cols = append(cols, "user_id")
+	if len(profileCols) > 0 {
+		extra := make([]string, 0, len(profileCols))
+		for c := range profileCols {
+			extra = append(extra, c)
+		}
+		sort.Strings(extra)
+		cols = append(cols, extra...)
+	}
+	where := projectIDPredicate
+	if extraWhere != "" {
+		where += " AND " + extraWhere
+	}
+	return fmt.Sprintf("SELECT %s FROM user_profiles FINAL WHERE %s", strings.Join(cols, ", "), where)
 }
 
 func detectJoinNeeds(fields []string) joinNeeds {
 	out := joinNeeds{
+		profileCols:         make(map[string]struct{}),
 		sessionRefs:         make(map[string]struct{}),
 		userLastSessionRefs: make(map[string]struct{}),
 	}
 	for _, field := range fields {
+		if isEventMapField(field) {
+			out.needEventMaps = true
+		}
 		if strings.HasPrefix(field, "user.") {
 			out.needProfile = true
+			addProfileCols(out.profileCols, field)
 		}
 		if isSessionField(field) {
 			out.needSessions = true
@@ -1496,12 +1547,14 @@ func metricExprWithResolvers(
 // --- Event queries ---
 
 type eventIdentityNeeds struct {
+	profileCols         map[string]struct{}
 	sessionRefs         map[string]struct{}
 	userLastSessionRefs map[string]struct{}
 	needIdentity        bool
 	needProfile         bool
 	needSessions        bool
 	needUserLastSession bool
+	needEventMaps       bool
 }
 
 func walkWhereStageFields(ws *WhereStage, visit func(field string)) {
@@ -1527,12 +1580,17 @@ func detectEventIdentityNeeds(st *stages, agg *AggregateStage, extraFields ...st
 	needProfile := false
 	needSessions := false
 	needUserLastSession := false
+	needEventMaps := st.list
+	profileCols := make(map[string]struct{})
 	sessionRefs := make(map[string]struct{})
 	userLastSessionRefs := make(map[string]struct{})
 
 	checkField := func(field string) {
 		if field == "" {
 			return
+		}
+		if isEventMapField(field) {
+			needEventMaps = true
 		}
 		if isSessionField(field) {
 			needSessions = true
@@ -1547,6 +1605,7 @@ func detectEventIdentityNeeds(st *stages, agg *AggregateStage, extraFields ...st
 		}
 		if strings.HasPrefix(field, "user.") {
 			needProfile = true
+			addProfileCols(profileCols, field)
 		}
 	}
 
@@ -1572,6 +1631,8 @@ func detectEventIdentityNeeds(st *stages, agg *AggregateStage, extraFields ...st
 		needProfile:         needProfile,
 		needSessions:        needSessions,
 		needUserLastSession: needUserLastSession,
+		needEventMaps:       needEventMaps,
+		profileCols:         profileCols,
 		sessionRefs:         sessionRefs,
 		userLastSessionRefs: userLastSessionRefs,
 	}
@@ -1645,24 +1706,63 @@ func buildEventWhereClause(
 	return strings.Join(whereParts, " AND "), nil
 }
 
+// dedupEventsSource replaces "events FINAL" when a low-memory instance reads Map
+// columns (event_properties / user_properties). ClickHouse's ReplacingSorted FINAL
+// opens every active part's Map reader simultaneously (~10 MiB per part); this
+// split finds duplicate sorting keys first using only tiny key columns, reads
+// non-duplicate rows sequentially one part at a time without FINAL, and runs FINAL
+// only on the duplicate keys. Results are mathematically identical to events FINAL.
+func dedupEventsSource(eventFilter, timeClause string) string {
+	parts := []string{projectIDPredicate}
+	if eventFilter != "" {
+		parts = append(parts, eventFilter)
+	}
+	if timeClause != "" {
+		parts = append(parts, timeClause)
+	}
+	baseWhere := strings.Join(parts, " AND ")
+	//nolint:unqueryvet // ClickHouse's analyzer pushes only referenced columns through UNION ALL.
+	return fmt.Sprintf(`(
+    WITH _wl_resent AS MATERIALIZED (
+        SELECT event_type, time, insert_id
+        FROM events
+        WHERE %[1]s
+        GROUP BY project_id, event_type, time, insert_id
+        HAVING count() > 1
+    )
+    SELECT * FROM events
+    WHERE %[1]s AND (event_type, time, insert_id) NOT IN _wl_resent
+    UNION ALL
+    SELECT * FROM events FINAL
+    WHERE %[1]s AND (event_type, time, insert_id) IN _wl_resent
+) AS events`, baseWhere)
+}
+
 func buildEventFromClause(
 	needIdentity, needProfile, needSessions, needUserLastSession bool,
-	sessionRefs, userLastSessionRefs map[string]struct{},
+	profileCols, sessionRefs, userLastSessionRefs map[string]struct{},
+	lowMemMapScan bool, eventFilter, timeClause string,
 ) (string, error) {
 	fromClause := "events FINAL"
+	if lowMemMapScan {
+		fromClause = dedupEventsSource(eventFilter, timeClause)
+	}
 	if needIdentity {
 		fromClause += `
 LEFT JOIN (
-    SELECT project_id, device_id, user_id AS mapped_user_id
+    SELECT device_id, user_id AS mapped_user_id
     FROM device_user_map FINAL
     WHERE project_id = {projectID:UUID}
 ) m
-ON events.project_id = m.project_id AND events.device_id = m.device_id AND events.device_id != ''`
+ON events.device_id = m.device_id AND events.device_id != ''`
 	}
 	if needProfile {
-		fromClause += `
-LEFT JOIN user_profiles AS uprof FINAL
-ON uprof.project_id = {projectID:UUID} AND uprof.user_id = coalesce(nullIf(events.user_id, ''), nullIf(mapped_user_id, ''))`
+		fromClause += fmt.Sprintf(`
+LEFT JOIN (
+    %s
+) AS uprof
+ON uprof.user_id = coalesce(nullIf(events.user_id, ''), nullIf(mapped_user_id, ''))`,
+			buildUserProfilesSubquery(profileCols, ""))
 	}
 	if needSessions {
 		sessSQL, err := buildSessionsSubquery(sessionRefs, false)
@@ -1673,7 +1773,7 @@ ON uprof.project_id = {projectID:UUID} AND uprof.user_id = coalesce(nullIf(event
 INNER JOIN (
     %s
 ) sess
-ON events.project_id = sess.project_id AND events.session_id = sess.session_id`, sessSQL)
+ON events.session_id = sess.session_id`, sessSQL)
 	}
 	if needUserLastSession {
 		ulsSQL, err := buildUserLastSessionSubquery(userLastSessionRefs)
@@ -1769,7 +1869,7 @@ func listOrder(sortStage *SortStage, resolveFieldFn fieldResolverFn, resolveNume
 	return order, nil
 }
 
-func compileEvent(q *Query, src *EventSource, projectID string, defaultLimit, defaultOffset int) (*CompiledQuery, error) {
+func compileEvent(q *Query, src *EventSource, projectID string, defaultLimit, defaultOffset int, opts CompileOptions) (*CompiledQuery, error) {
 	_ = projectID
 	st := extractStages(q)
 
@@ -1780,7 +1880,7 @@ func compileEvent(q *Query, src *EventSource, projectID string, defaultLimit, de
 	limit = clampQueryLimit(limit)
 
 	if st.latest != nil {
-		return compileEventLatest(src, &st, limit, defaultOffset)
+		return compileEventLatest(src, &st, limit, defaultOffset, opts)
 	}
 
 	agg := st.agg
@@ -1801,13 +1901,28 @@ func compileEvent(q *Query, src *EventSource, projectID string, defaultLimit, de
 	if err != nil {
 		return nil, err
 	}
+	eventFilter := ""
+	if src.EventType != "" {
+		eventFilter = fmt.Sprintf("event_type = '%s'", escapeValue(src.EventType))
+	}
+	timeClause := defaultTimeClause
+	if st.timeRange != nil {
+		timeClause, err = compileTimeRange(st.timeRange)
+		if err != nil {
+			return nil, err
+		}
+	}
 	fromClause, err := buildEventFromClause(
 		needs.needIdentity,
 		needs.needProfile,
 		needs.needSessions,
 		needs.needUserLastSession,
+		needs.profileCols,
 		needs.sessionRefs,
 		needs.userLastSessionRefs,
+		opts.LowMemory && needs.needEventMaps,
+		eventFilter,
+		timeClause,
 	)
 	if err != nil {
 		return nil, err
@@ -2013,7 +2128,7 @@ func latestValuesCTE(fromClause, where, entityExpr, valueExpr, valueNumExpr stri
 `, entityExpr, valueExpr, valueNumExpr, fromClause, where)
 }
 
-func compileEventLatest(src *EventSource, st *stages, limit, defaultOffset int) (*CompiledQuery, error) {
+func compileEventLatest(src *EventSource, st *stages, limit, defaultOffset int, opts CompileOptions) (*CompiledQuery, error) {
 	err := validateLatestPerField(st.latest.PerField)
 	if err != nil {
 		return nil, err
@@ -2045,13 +2160,28 @@ func compileEventLatest(src *EventSource, st *stages, limit, defaultOffset int) 
 	if err != nil {
 		return nil, err
 	}
+	eventFilter := ""
+	if src.EventType != "" {
+		eventFilter = fmt.Sprintf("event_type = '%s'", escapeValue(src.EventType))
+	}
+	timeClause := defaultTimeClause
+	if st.timeRange != nil {
+		timeClause, err = compileTimeRange(st.timeRange)
+		if err != nil {
+			return nil, err
+		}
+	}
 	fromClause, err := buildEventFromClause(
 		needs.needIdentity,
 		needs.needProfile,
 		needs.needSessions,
 		needs.needUserLastSession,
+		needs.profileCols,
 		needs.sessionRefs,
 		needs.userLastSessionRefs,
+		opts.LowMemory && needs.needEventMaps,
+		eventFilter,
+		timeClause,
 	)
 	if err != nil {
 		return nil, err
@@ -2113,7 +2243,7 @@ func compileEventLatest(src *EventSource, st *stages, limit, defaultOffset int) 
 
 // --- Funnel queries ---
 
-func compileFunnel(q *Query, src *FunnelSource, projectID string) (*CompiledQuery, error) {
+func compileFunnel(q *Query, src *FunnelSource, projectID string, opts CompileOptions) (*CompiledQuery, error) {
 	// projectID is bound via ClickHouse named parameter {projectID:UUID} at execution time.
 	_ = projectID
 	st := extractStages(q)
@@ -2126,19 +2256,8 @@ func compileFunnel(q *Query, src *FunnelSource, projectID string) (*CompiledQuer
 		joins.needUserLastSession,
 	)
 
-	fromClause, err := buildEventFromClause(
-		true,
-		joins.needProfile,
-		joins.needSessions,
-		joins.needUserLastSession,
-		joins.sessionRefs,
-		joins.userLastSessionRefs,
-	)
-	if err != nil {
-		return nil, err
-	}
-
 	// Funnel window defaults to 30d when omitted.
+	var err error
 	windowSec := 30 * 86400
 	if st.window != nil {
 		windowSec, err = durationToSeconds(st.window.Duration)
@@ -2154,11 +2273,34 @@ func compileFunnel(q *Query, src *FunnelSource, projectID string) (*CompiledQuer
 	for _, eventType := range eventSet {
 		inList = append(inList, fmt.Sprintf("'%s'", escapeValue(eventType)))
 	}
+	eventFilter := fmt.Sprintf("event_type IN (%s)", strings.Join(inList, ", "))
+	timeClause := defaultTimeClause
+	if st.timeRange != nil {
+		timeClause, err = compileTimeRange(st.timeRange)
+		if err != nil {
+			return nil, err
+		}
+	}
+	fromClause, err := buildEventFromClause(
+		true,
+		joins.needProfile,
+		joins.needSessions,
+		joins.needUserLastSession,
+		joins.profileCols,
+		joins.sessionRefs,
+		joins.userLastSessionRefs,
+		opts.LowMemory && joins.needEventMaps,
+		eventFilter,
+		timeClause,
+	)
+	if err != nil {
+		return nil, err
+	}
 
 	whereParts := []string{
 		eventProjectIDPredicate,
 		fmt.Sprintf("%s != ''", eventDistinctExpr),
-		fmt.Sprintf("event_type IN (%s)", strings.Join(inList, ", ")),
+		eventFilter,
 	}
 	for _, ws := range st.wheres {
 		clause, whereErr := compileWhereStageWithResolvers(ws, resolveFieldFn, resolveNumericFieldFn, resolveMapContainsFieldFn)
@@ -2167,15 +2309,7 @@ func compileFunnel(q *Query, src *FunnelSource, projectID string) (*CompiledQuer
 		}
 		whereParts = append(whereParts, "("+clause+")")
 	}
-	if st.timeRange != nil {
-		tc, tcErr := compileTimeRange(st.timeRange)
-		if tcErr != nil {
-			return nil, tcErr
-		}
-		whereParts = append(whereParts, tc)
-	} else {
-		whereParts = append(whereParts, defaultTimeClause)
-	}
+	whereParts = append(whereParts, timeClause)
 
 	// Breakdown projection.
 	var breakdownSelect []string
@@ -2192,10 +2326,38 @@ func compileFunnel(q *Query, src *FunnelSource, projectID string) (*CompiledQuer
 		}
 	}
 
+	// Map distinct step/exclude event types to compact UInt8 codes so groupArray
+	// stores fixed-width (Int64, UInt8) tuples instead of strings per event.
+	codeByEvent := make(map[string]int, len(eventSet))
+	uniqueEvents := make([]string, 0, len(eventSet))
+	for _, ev := range eventSet {
+		if _, exists := codeByEvent[ev]; !exists {
+			codeByEvent[ev] = len(uniqueEvents) + 1
+			uniqueEvents = append(uniqueEvents, ev)
+		}
+	}
+	eventCodeExpr := "toUInt8(1)"
+	if len(uniqueEvents) > 1 {
+		cases := make([]string, 0, len(uniqueEvents)*2+1)
+		for _, ev := range uniqueEvents {
+			cases = append(cases, fmt.Sprintf("event_type = '%s'", escapeValue(ev)), fmt.Sprintf("toUInt8(%d)", codeByEvent[ev]))
+		}
+		cases = append(cases, "toUInt8(0)")
+		eventCodeExpr = "multiIf(" + strings.Join(cases, ", ") + ")"
+	}
+	stepCodes := make([]string, len(src.Steps))
+	for i, ev := range src.Steps {
+		stepCodes[i] = fmt.Sprintf("toUInt8(%d)", codeByEvent[ev])
+	}
+	excludeCodes := make([]string, len(src.Excludes))
+	for i, ev := range src.Excludes {
+		excludeCodes[i] = fmt.Sprintf("toUInt8(%d)", codeByEvent[ev])
+	}
+
 	identitySelect := make([]string, 0, 3+len(breakdownSelect))
 	identitySelect = append(identitySelect,
 		"time",
-		"event_type",
+		eventCodeExpr+" AS _wl_step",
 		fmt.Sprintf("%s AS distinct_id", eventDistinctExpr),
 	)
 	identitySelect = append(identitySelect, breakdownSelect...)
@@ -2203,14 +2365,14 @@ func compileFunnel(q *Query, src *FunnelSource, projectID string) (*CompiledQuer
 	userStreamSelect := make([]string, 0, 1+len(breakdownAliases)+1)
 	userStreamSelect = append(userStreamSelect, "distinct_id")
 	userStreamSelect = append(userStreamSelect, breakdownAliases...)
-	userStreamSelect = append(userStreamSelect, "arraySort(x -> x.1, groupArray((toUnixTimestamp64Milli(time), event_type))) AS evts")
+	userStreamSelect = append(userStreamSelect, "arraySort(x -> x.1, groupArray((toUnixTimestamp64Milli(time), _wl_step))) AS evts")
 	userStreamGroup := make([]string, 0, 1+len(breakdownAliases))
 	userStreamGroup = append(userStreamGroup, "distinct_id")
 	userStreamGroup = append(userStreamGroup, breakdownAliases...)
 
 	scoredSelect := make([]string, 0, len(breakdownAliases)+1)
 	scoredSelect = append(scoredSelect, breakdownAliases...)
-	scoredSelect = append(scoredSelect, funnelLevelExpr(inList[:len(src.Steps)], inList[len(src.Steps):], windowSec))
+	scoredSelect = append(scoredSelect, funnelLevelExpr(stepCodes, excludeCodes, windowSec))
 
 	finalSelect := []string{"level", "count() AS users"}
 	finalGroup := []string{"level"}
@@ -2254,7 +2416,11 @@ ORDER BY %s`,
 		strings.Join(finalOrder, ", "),
 	)
 
-	return &CompiledQuery{SQL: sql + limitClause(st.limit), Mode: "funnel"}, nil
+	return &CompiledQuery{
+		SQL:   sql + limitClause(st.limit),
+		Mode:  "funnel",
+		Hints: ExecutionHints{DisableSkipIndexesUnderFinal: true},
+	}, nil
 }
 
 // funnelLevelExpr counts the steps that a user reached. It is one loop over the
@@ -2284,7 +2450,7 @@ func funnelLevelExpr(steps, excludes []string, windowSec int) string {
 
 // --- Retention queries ---
 
-func compileRetention(q *Query, src *RetentionSource, projectID string) (*CompiledQuery, error) {
+func compileRetention(q *Query, src *RetentionSource, projectID string, opts CompileOptions) (*CompiledQuery, error) {
 	// projectID is bound via ClickHouse named parameter {projectID:UUID} at execution time.
 	_ = projectID
 	st := extractStages(q)
@@ -2338,18 +2504,6 @@ func compileRetention(q *Query, src *RetentionSource, projectID string) (*Compil
 		joins.needUserLastSession,
 	)
 
-	fromClause, err := buildEventFromClause(
-		true,
-		joins.needProfile,
-		joins.needSessions,
-		joins.needUserLastSession,
-		joins.sessionRefs,
-		joins.userLastSessionRefs,
-	)
-	if err != nil {
-		return nil, err
-	}
-
 	whereParts := []string{
 		eventProjectIDPredicate,
 		fmt.Sprintf("%s != ''", eventDistinctExpr),
@@ -2361,33 +2515,161 @@ func compileRetention(q *Query, src *RetentionSource, projectID string) (*Compil
 		}
 		whereParts = append(whereParts, "("+clause+")")
 	}
+	timeClause := "time >= now() - INTERVAL 12 WEEK"
 	if st.timeRange != nil {
 		tc, tcErr := compileTimeRange(st.timeRange)
 		if tcErr != nil {
 			return nil, tcErr
 		}
-		whereParts = append(whereParts, tc)
-	} else {
-		whereParts = append(whereParts, "time >= now() - INTERVAL 12 WEEK")
+		timeClause = tc
 	}
+	whereParts = append(whereParts, timeClause)
 	whereStr := strings.Join(whereParts, " AND ")
 
-	// Return event filter
-	returnFilter := ""
-	if src.ReturnEvent != "" {
-		returnFilter = fmt.Sprintf("\n    WHERE event_type = '%s'", escapeValue(src.ReturnEvent))
-	}
+	hints := ExecutionHints{DisableSkipIndexesUnderFinal: src.ReturnEvent != ""}
 
-	// Build the period columns dynamically
+	// Build period retention columns using countIf over per-user _wl_periods arrays:
+	// each row is already one unique (distinct_id[, breakdown]), eliminating 12-30
+	// uniqExact string hash sets per cohort.
 	var periodCols []string
 	for i := 1; i <= numPeriods; i++ {
 		periodCols = append(periodCols,
-			fmt.Sprintf("uniqExactIf(c.distinct_id, dateDiff('%s', cohort_%s, a.active_%s) = %d) AS %s_%d",
-				dateDiffUnit, dateDiffUnit, dateDiffUnit, i, dateDiffUnit, i))
+			fmt.Sprintf("countIf(arrayExists(p -> dateDiff('%s', cohort_%s, p) = %d, _wl_periods)) AS %s_%d",
+				dateDiffUnit, dateDiffUnit, i, dateDiffUnit, i))
 	}
 
-	// Breakdown columns with stable aliases.
-	var breakdownIdentitySelect []string
+	// Single-pass retention when there are no breakdown fields: avoids scanning
+	// events twice and avoids joining cohorts with activity.
+	if len(breakdownFields) == 0 {
+		return compileRetentionSinglePass(src, &st, joins, whereStr, timeClause, truncFunc, dateDiffUnit, periodCols, hints, opts)
+	}
+	return compileRetentionWithBreakdown(src, &st, joins, breakdownFields, resolveFieldFn, whereStr, timeClause, truncFunc, dateDiffUnit, periodCols, hints, opts)
+}
+
+func compileRetentionSinglePass(
+	src *RetentionSource,
+	st *stages,
+	joins joinNeeds,
+	whereStr, timeClause, truncFunc, dateDiffUnit string,
+	periodCols []string,
+	hints ExecutionHints,
+	opts CompileOptions,
+) (*CompiledQuery, error) {
+	startEsc := escapeValue(src.StartEvent)
+	returnEsc := escapeValue(src.ReturnEvent)
+	scanWhere := whereStr
+	eventFilter := ""
+	activeExpr := fmt.Sprintf("groupUniqArray(%s(events.time))", truncFunc)
+	havingClause := "_wl_starts > 0"
+	if src.ReturnEvent != "" {
+		eventFilter = fmt.Sprintf("event_type IN ('%s', '%s')", startEsc, returnEsc)
+		if src.ReturnEvent == src.StartEvent {
+			eventFilter = fmt.Sprintf("event_type = '%s'", startEsc)
+		}
+		scanWhere += " AND " + eventFilter
+		activeExpr = fmt.Sprintf("groupUniqArrayIf(%s(events.time), events.event_type = '%s')", truncFunc, returnEsc)
+		havingClause += fmt.Sprintf(" AND arrayExists(p -> p >= cohort_%s, _wl_periods)", dateDiffUnit)
+	}
+	fromClause, err := buildEventFromClause(
+		true,
+		joins.needProfile,
+		joins.needSessions,
+		joins.needUserLastSession,
+		joins.profileCols,
+		joins.sessionRefs,
+		joins.userLastSessionRefs,
+		opts.LowMemory && joins.needEventMaps,
+		eventFilter,
+		timeClause,
+	)
+	if err != nil {
+		return nil, err
+	}
+	selectCols := fmt.Sprintf("cohort_%s, count() AS cohort_size, %s", dateDiffUnit, strings.Join(periodCols, ", "))
+	sql := fmt.Sprintf(`WITH cohorts AS (
+    SELECT
+        %s AS distinct_id,
+        %s(minIf(events.time, events.event_type = '%s')) AS cohort_%s,
+        countIf(events.event_type = '%s') AS _wl_starts,
+        %s AS _wl_periods
+    FROM %s
+    WHERE %s
+    GROUP BY distinct_id
+    HAVING %s
+)
+SELECT %s
+FROM cohorts
+GROUP BY cohort_%s
+ORDER BY cohort_%s`,
+		eventDistinctExpr,
+		truncFunc, startEsc, dateDiffUnit,
+		startEsc,
+		activeExpr,
+		fromClause,
+		scanWhere,
+		havingClause,
+		selectCols,
+		dateDiffUnit,
+		dateDiffUnit,
+	)
+	return &CompiledQuery{SQL: sql + limitClause(st.limit), Mode: "retention", Hints: hints}, nil
+}
+
+func compileRetentionWithBreakdown(
+	src *RetentionSource,
+	st *stages,
+	joins joinNeeds,
+	breakdownFields []string,
+	resolveFieldFn fieldResolverFn,
+	whereStr, timeClause, truncFunc, dateDiffUnit string,
+	periodCols []string,
+	hints ExecutionHints,
+	opts CompileOptions,
+) (*CompiledQuery, error) {
+	startEsc := escapeValue(src.StartEvent)
+	returnEsc := escapeValue(src.ReturnEvent)
+	// Breakdown retention: read breakdown columns ONLY in cohorts (filtered by StartEvent)
+	// and collapse activity to one row per distinct_id before joining.
+	cohortFrom, err := buildEventFromClause(
+		true,
+		joins.needProfile,
+		joins.needSessions,
+		joins.needUserLastSession,
+		joins.profileCols,
+		joins.sessionRefs,
+		joins.userLastSessionRefs,
+		opts.LowMemory && joins.needEventMaps,
+		fmt.Sprintf("event_type = '%s'", startEsc),
+		timeClause,
+	)
+	if err != nil {
+		return nil, err
+	}
+	activityFields := collectFieldsFromStages(st, nil, false)
+	activityJoins := detectJoinNeeds(activityFields)
+	// A group by a field of the session counts only events that have a session.
+	activityJoins.needSessions = joins.needSessions
+	activityEventFilter := ""
+	if src.ReturnEvent != "" {
+		activityEventFilter = fmt.Sprintf("event_type = '%s'", returnEsc)
+	}
+	activityFrom, err := buildEventFromClause(
+		true,
+		activityJoins.needProfile,
+		activityJoins.needSessions,
+		activityJoins.needUserLastSession,
+		activityJoins.profileCols,
+		activityJoins.sessionRefs,
+		activityJoins.userLastSessionRefs,
+		opts.LowMemory && activityJoins.needEventMaps,
+		activityEventFilter,
+		timeClause,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var breakdownCohortSelect []string
 	var breakdownAliases []string
 	var breakdownSelect, breakdownGroupBy []string
 	for i, f := range breakdownFields {
@@ -2397,78 +2679,65 @@ func compileRetention(q *Query, src *RetentionSource, projectID string) (*Compil
 		}
 		alias := breakdownAlias(f, i)
 		breakdownAliases = append(breakdownAliases, alias)
-		breakdownIdentitySelect = append(breakdownIdentitySelect, fmt.Sprintf("%s AS %s", resolved, alias))
+		breakdownCohortSelect = append(breakdownCohortSelect, fmt.Sprintf("%s AS %s", resolved, alias))
 		breakdownSelect = append(breakdownSelect, "c."+alias)
 		breakdownGroupBy = append(breakdownGroupBy, "c."+alias)
 	}
 
-	selectCols := fmt.Sprintf("cohort_%s, uniqExact(c.distinct_id) AS cohort_size", dateDiffUnit)
-	if len(breakdownSelect) > 0 {
-		selectCols += ", " + strings.Join(breakdownSelect, ", ")
-	}
-	selectCols += ", " + strings.Join(periodCols, ", ")
+	selectCols := fmt.Sprintf("cohort_%s, count() AS cohort_size, %s, %s",
+		dateDiffUnit, strings.Join(breakdownSelect, ", "), strings.Join(periodCols, ", "))
+	groupByStr := "cohort_" + dateDiffUnit + ", " + strings.Join(breakdownGroupBy, ", ")
 
-	groupByStr := "cohort_" + dateDiffUnit
-	if len(breakdownGroupBy) > 0 {
-		groupByStr += ", " + strings.Join(breakdownGroupBy, ", ")
+	activityWhere := whereStr
+	if src.ReturnEvent != "" {
+		activityWhere += fmt.Sprintf(" AND events.event_type = '%s'", returnEsc)
 	}
 
-	identitySelect := make([]string, 0, 3+len(breakdownIdentitySelect))
-	identitySelect = append(identitySelect,
-		"events.event_type AS event_type",
-		"events.time AS time",
-		fmt.Sprintf("%s AS distinct_id", eventDistinctExpr),
-	)
-	identitySelect = append(identitySelect, breakdownIdentitySelect...)
-	cohortExtraSelect := ""
-	cohortExtraGroup := ""
-	if len(breakdownAliases) > 0 {
-		cohortExtraSelect = ", " + strings.Join(breakdownAliases, ", ")
-		cohortExtraGroup = ", " + strings.Join(breakdownAliases, ", ")
-	}
-
-	// Joining each period in which a user was active, not each event, keeps the
-	// join small for a user with many events.
-	sql := fmt.Sprintf(`WITH identity_events AS (
+	sql := fmt.Sprintf(`WITH cohorts AS (
     SELECT
+        %s AS distinct_id,
+        %s(min(events.time)) AS cohort_%s,
         %s
     FROM %s
-    WHERE %s
-), cohorts AS (
-    SELECT distinct_id, %s(min(time)) AS cohort_%s%s
-    FROM identity_events
-    WHERE event_type = '%s'
-    GROUP BY distinct_id%s
+    WHERE %s AND events.event_type = '%s'
+    GROUP BY distinct_id, %s
 ), activity AS (
-    SELECT DISTINCT distinct_id, %s(time) AS active_%s
-    FROM identity_events%s
+    SELECT
+        %s AS distinct_id,
+        groupUniqArray(%s(events.time)) AS _wl_periods
+    FROM %s
+    WHERE %s
+    GROUP BY distinct_id
 )
 SELECT %s
 FROM cohorts c
 INNER JOIN activity a
     ON c.distinct_id = a.distinct_id
-WHERE a.active_%s >= cohort_%s
+WHERE arrayExists(p -> p >= cohort_%s, a._wl_periods)
 GROUP BY %s
 ORDER BY cohort_%s`,
-		strings.Join(identitySelect, ",\n        "),
-		fromClause,
-		whereStr,
-		truncFunc, dateDiffUnit, cohortExtraSelect,
-		escapeValue(src.StartEvent),
-		cohortExtraGroup,
-		truncFunc, dateDiffUnit, returnFilter,
+		eventDistinctExpr,
+		truncFunc, dateDiffUnit,
+		strings.Join(breakdownCohortSelect, ",\n        "),
+		cohortFrom,
+		whereStr, startEsc,
+		strings.Join(breakdownAliases, ", "),
+		eventDistinctExpr,
+		truncFunc,
+		activityFrom,
+		activityWhere,
 		selectCols,
-		dateDiffUnit, dateDiffUnit,
+		dateDiffUnit,
 		groupByStr,
 		dateDiffUnit,
 	)
 
-	return &CompiledQuery{SQL: sql + limitClause(st.limit), Mode: "retention"}, nil
+	return &CompiledQuery{SQL: sql + limitClause(st.limit), Mode: "retention", Hints: hints}, nil
 }
 
 // --- Path queries ---
 
-func compilePath(q *Query, src *PathSource, projectID string) (*CompiledQuery, error) {
+func compilePath(q *Query, src *PathSource, projectID string, opts CompileOptions) (*CompiledQuery, error) {
 	// projectID is bound via ClickHouse named parameter {projectID:UUID} at execution time.
 	_ = projectID
 	st := extractStages(q)
@@ -2501,17 +2770,6 @@ func compilePath(q *Query, src *PathSource, projectID string) (*CompiledQuery, e
 		joins.needSessions,
 		joins.needUserLastSession,
 	)
-	fromClause, err := buildEventFromClause(
-		true,
-		joins.needProfile,
-		joins.needSessions,
-		joins.needUserLastSession,
-		joins.sessionRefs,
-		joins.userLastSessionRefs,
-	)
-	if err != nil {
-		return nil, err
-	}
 
 	whereParts := []string{
 		eventProjectIDPredicate,
@@ -2524,16 +2782,32 @@ func compilePath(q *Query, src *PathSource, projectID string) (*CompiledQuery, e
 		}
 		whereParts = append(whereParts, "("+clause+")")
 	}
+	timeClause := defaultTimeClause
 	if st.timeRange != nil {
 		tc, tcErr := compileTimeRange(st.timeRange)
 		if tcErr != nil {
 			return nil, tcErr
 		}
-		whereParts = append(whereParts, tc)
-	} else {
-		whereParts = append(whereParts, defaultTimeClause)
+		timeClause = tc
 	}
+	whereParts = append(whereParts, timeClause)
 	whereStr := strings.Join(whereParts, " AND ")
+
+	fromClause, err := buildEventFromClause(
+		true,
+		joins.needProfile,
+		joins.needSessions,
+		joins.needUserLastSession,
+		joins.profileCols,
+		joins.sessionRefs,
+		joins.userLastSessionRefs,
+		opts.LowMemory && joins.needEventMaps,
+		"",
+		timeClause,
+	)
+	if err != nil {
+		return nil, err
+	}
 
 	// Determine the path node label expression.
 	// Default: event_type. With "| by <field>", use the resolved field.
@@ -2656,12 +2930,14 @@ func compileSession(q *Query, projectID string, defaultLimit int) (*CompiledQuer
 	needProfile := false
 	needIdentity := agg.Func == funcUnique && agg.Field == ""
 	needUserLastSession := false
+	profileCols := make(map[string]struct{})
 	sessionRefs := make(map[string]struct{})
 	userLastSessionRefs := make(map[string]struct{})
 	for _, field := range fields {
 		if strings.HasPrefix(field, "user.") {
 			needProfile = true
 			needIdentity = true
+			addProfileCols(profileCols, field)
 		}
 		if field == fieldDistinctID {
 			needIdentity = true
@@ -2675,7 +2951,7 @@ func compileSession(q *Query, projectID string, defaultLimit int) (*CompiledQuer
 			userLastSessionRefs[field] = struct{}{}
 		}
 	}
-	if agg == nil || (agg.Func == funcCount && len(agg.GroupBy) == 1 && agg.GroupBy[0] == granularityDay) {
+	if st.agg == nil {
 		sessionRefs[sessionFieldDuration] = struct{}{}
 		sessionRefs[sessionFieldEventCount] = struct{}{}
 	}
@@ -2690,16 +2966,18 @@ func compileSession(q *Query, projectID string, defaultLimit int) (*CompiledQuer
 	if includeIdentity {
 		fromClause += `
 LEFT JOIN (
-    SELECT project_id, device_id, user_id AS mapped_user_id
+    SELECT device_id, user_id AS mapped_user_id
     FROM device_user_map FINAL
     WHERE project_id = {projectID:UUID}
 ) m
-ON sess.project_id = m.project_id AND sess.first_device_id = m.device_id AND sess.first_device_id != ''`
+ON sess.first_device_id = m.device_id AND sess.first_device_id != ''`
 	}
 	if needProfile {
 		fromClause += fmt.Sprintf(`
-LEFT JOIN user_profiles AS uprof FINAL
-ON uprof.project_id = {projectID:UUID} AND uprof.user_id = %s`, sessionDistinctExpr)
+LEFT JOIN (
+    %s
+) AS uprof
+ON uprof.user_id = %s`, buildUserProfilesSubquery(profileCols, ""), sessionDistinctExpr)
 	}
 	if needUserLastSession {
 		ulsSQL, ulsErr := buildUserLastSessionSubquery(userLastSessionRefs)
@@ -2833,7 +3111,7 @@ FROM %s WHERE %s GROUP BY day ORDER BY %s LIMIT %d`, fromClause, whereStr, order
 
 // --- Lifecycle queries ---
 
-func compileLifecycle(q *Query, src *LifecycleSource, projectID string) (*CompiledQuery, error) {
+func compileLifecycle(q *Query, src *LifecycleSource, projectID string, opts CompileOptions) (*CompiledQuery, error) {
 	_ = projectID
 	st := extractStages(q)
 
@@ -2864,22 +3142,11 @@ func compileLifecycle(q *Query, src *LifecycleSource, projectID string) (*Compil
 		joins.needSessions,
 		joins.needUserLastSession,
 	)
-	fromClause, err := buildEventFromClause(
-		true,
-		joins.needProfile,
-		joins.needSessions,
-		joins.needUserLastSession,
-		joins.sessionRefs,
-		joins.userLastSessionRefs,
-	)
-	if err != nil {
-		return nil, err
-	}
-
+	eventFilter := fmt.Sprintf("event_type = '%s'", escapeValue(src.EventType))
 	whereParts := []string{
 		eventProjectIDPredicate,
 		fmt.Sprintf("%s != ''", eventDistinctExpr),
-		fmt.Sprintf("event_type = '%s'", escapeValue(src.EventType)),
+		eventFilter,
 	}
 	for _, ws := range st.wheres {
 		clause, whereErr := compileWhereStageWithResolvers(ws, resolveFieldFn, resolveNumericFieldFn, resolveMapContainsFieldFn)
@@ -2888,90 +3155,97 @@ func compileLifecycle(q *Query, src *LifecycleSource, projectID string) (*Compil
 		}
 		whereParts = append(whereParts, "("+clause+")")
 	}
+	timeClause := "time >= now() - INTERVAL 12 WEEK"
 	if st.timeRange != nil {
 		tc, tcErr := compileTimeRange(st.timeRange)
 		if tcErr != nil {
 			return nil, tcErr
 		}
-		whereParts = append(whereParts, tc)
-	} else {
-		whereParts = append(whereParts, "time >= now() - INTERVAL 12 WEEK")
+		timeClause = tc
+	}
+	whereParts = append(whereParts, timeClause)
+
+	fromClause, err := buildEventFromClause(
+		true,
+		joins.needProfile,
+		joins.needSessions,
+		joins.needUserLastSession,
+		joins.profileCols,
+		joins.sessionRefs,
+		joins.userLastSessionRefs,
+		opts.LowMemory && joins.needEventMaps,
+		eventFilter,
+		timeClause,
+	)
+	if err != nil {
+		return nil, err
 	}
 
-	sql := fmt.Sprintf(`WITH identity_events AS (
+	// Compute Active (New/Returning/Resurrected) and Dormant statuses in a single
+	// scan of events using lagInFrame/leadInFrame instead of self-joining period_activity.
+	sql := fmt.Sprintf(`WITH period_activity AS (
     SELECT
         %s AS distinct_id,
-        time
+        %s AS period_start
     FROM %s
     WHERE %s
-),
-period_activity AS (
-    SELECT
-        distinct_id,
-        %s AS period_start
-    FROM identity_events
     GROUP BY distinct_id, period_start
 ),
-activity_with_prev AS (
+with_neighbors AS (
     SELECT
-        distinct_id,
         period_start,
         lagInFrame(period_start) OVER (PARTITION BY distinct_id ORDER BY period_start) AS prev_period,
-        min(period_start) OVER (PARTITION BY distinct_id) AS first_period
+        leadInFrame(toNullable(period_start), 1) OVER (PARTITION BY distinct_id ORDER BY period_start ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS next_period,
+        min(period_start) OVER (PARTITION BY distinct_id) AS first_period,
+        max(period_start) OVER () AS global_max_period
     FROM period_activity
 ),
-active_status AS (
+lifecycle_rows AS (
     SELECT
-        period_start,
-        multiIf(
-            period_start = first_period, 'New',
-            prev_period = period_start - INTERVAL %s, 'Returning',
-            'Resurrected'
-        ) AS status,
-        count() AS users
-    FROM activity_with_prev
-    GROUP BY period_start, status
-),
-dormant_status AS (
-    SELECT
-        prev.period_start + INTERVAL %s AS period_start,
-        'Dormant' AS status,
-        count() AS users
-    FROM period_activity AS prev
-    LEFT JOIN period_activity AS curr
-        ON prev.distinct_id = curr.distinct_id
-        AND curr.period_start = prev.period_start + INTERVAL %s
-    WHERE curr.distinct_id IS NULL
-      AND prev.period_start + INTERVAL %s <= (SELECT max(period_start) FROM period_activity)
-    GROUP BY period_start
+        arrayJoin(
+            arrayConcat(
+                [(period_start, multiIf(
+                    period_start = first_period, 'New',
+                    prev_period = period_start - INTERVAL %s, 'Returning',
+                    'Resurrected'
+                ))],
+                if(
+                    period_start + INTERVAL %s <= global_max_period
+                    AND (isNull(next_period) OR next_period != period_start + INTERVAL %s),
+                    [(period_start + INTERVAL %s, 'Dormant')],
+                    []
+                )
+            )
+        ) AS entry
+    FROM with_neighbors
 )
 SELECT
-    period_start AS period,
-    status,
-    sum(users) AS users
-FROM (
-    SELECT period_start, status, users FROM active_status
-    UNION ALL
-    SELECT period_start, status, users FROM dormant_status
-)
+    entry.1 AS period,
+    entry.2 AS status,
+    count() AS users
+FROM lifecycle_rows
 GROUP BY period, status
 ORDER BY period, status`,
 		eventDistinctExpr,
+		truncExpr,
 		fromClause,
 		strings.Join(whereParts, " AND "),
-		truncExpr,
 		intervalExpr,
 		intervalExpr,
 		intervalExpr,
 		intervalExpr,
 	)
 
-	return &CompiledQuery{SQL: sql + limitClause(st.limit), Mode: "lifecycle"}, nil
+	return &CompiledQuery{
+		SQL:   sql + limitClause(st.limit),
+		Mode:  "lifecycle",
+		Hints: ExecutionHints{DisableSkipIndexesUnderFinal: true},
+	}, nil
 }
 
 // --- Stickiness queries ---
 
-func compileStickiness(q *Query, src *StickinessSource, projectID string) (*CompiledQuery, error) {
+func compileStickiness(q *Query, src *StickinessSource, projectID string, opts CompileOptions) (*CompiledQuery, error) {
 	_ = projectID
 	st := extractStages(q)
 
@@ -2983,22 +3257,11 @@ func compileStickiness(q *Query, src *StickinessSource, projectID string) (*Comp
 		joins.needSessions,
 		joins.needUserLastSession,
 	)
-	fromClause, err := buildEventFromClause(
-		true,
-		joins.needProfile,
-		joins.needSessions,
-		joins.needUserLastSession,
-		joins.sessionRefs,
-		joins.userLastSessionRefs,
-	)
-	if err != nil {
-		return nil, err
-	}
-
+	eventFilter := fmt.Sprintf("event_type = '%s'", escapeValue(src.EventType))
 	whereParts := []string{
 		eventProjectIDPredicate,
 		fmt.Sprintf("%s != ''", eventDistinctExpr),
-		fmt.Sprintf("event_type = '%s'", escapeValue(src.EventType)),
+		eventFilter,
 	}
 	for _, ws := range st.wheres {
 		clause, whereErr := compileWhereStageWithResolvers(ws, resolveFieldFn, resolveNumericFieldFn, resolveMapContainsFieldFn)
@@ -3007,14 +3270,30 @@ func compileStickiness(q *Query, src *StickinessSource, projectID string) (*Comp
 		}
 		whereParts = append(whereParts, "("+clause+")")
 	}
+	timeClause := "time >= now() - INTERVAL 30 DAY"
 	if st.timeRange != nil {
 		tc, tcErr := compileTimeRange(st.timeRange)
 		if tcErr != nil {
 			return nil, tcErr
 		}
-		whereParts = append(whereParts, tc)
-	} else {
-		whereParts = append(whereParts, "time >= now() - INTERVAL 30 DAY")
+		timeClause = tc
+	}
+	whereParts = append(whereParts, timeClause)
+
+	fromClause, err := buildEventFromClause(
+		true,
+		joins.needProfile,
+		joins.needSessions,
+		joins.needUserLastSession,
+		joins.profileCols,
+		joins.sessionRefs,
+		joins.userLastSessionRefs,
+		opts.LowMemory && joins.needEventMaps,
+		eventFilter,
+		timeClause,
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	sql := fmt.Sprintf(`WITH identity_events AS (
@@ -3047,51 +3326,68 @@ ORDER BY active_days`,
 
 // --- User queries ---
 
-func userQueryNeedsProfile(st *stages) bool {
-	if st.sort != nil && strings.HasPrefix(st.sort.Field, "user.") {
-		return true
+func userQueryProfileCols(st *stages) (map[string]struct{}, bool) {
+	cols := make(map[string]struct{})
+	check := func(field string) {
+		if strings.HasPrefix(field, "user.") {
+			addProfileCols(cols, field)
+		}
+	}
+	if st.sort != nil {
+		check(st.sort.Field)
 	}
 	if st.agg != nil {
-		if strings.HasPrefix(st.agg.Field, "user.") {
-			return true
-		}
+		check(st.agg.Field)
 		for _, g := range st.agg.GroupBy {
-			if strings.HasPrefix(g, "user.") {
-				return true
-			}
+			check(g)
 		}
 	}
 	for _, ws := range st.wheres {
-		found := false
-		walkWhereStageFields(ws, func(field string) {
-			if strings.HasPrefix(field, "user.") {
-				found = true
-			}
-		})
-		if found {
-			return true
-		}
+		walkWhereStageFields(ws, check)
 	}
-	return false
+	return cols, len(cols) > 0
 }
 
-func buildUserFromClause(needProfile bool) string {
-	fromClause := `events FINAL
+// userEventKeys selects the keys of all events that may be a user's. It reads them
+// from events_by_user, which is sorted by user, so that only these rows of events
+// have to be read. An event that was sent again for another user has a row for each
+// in events_by_user, and only the latest in events: so events decides whose it is.
+func userEventKeys(targetUser, timeClause string) string {
+	return fmt.Sprintf(`(event_type, time, insert_id) IN (
+    SELECT event_type, time, insert_id
+    FROM events_by_user
+    WHERE project_id = {projectID:UUID} AND user_id IN ('%[1]s', '')
+      AND (user_id = '%[1]s' OR device_id = '%[1]s' OR device_id IN (
+          SELECT device_id FROM device_user_map FINAL WHERE project_id = {projectID:UUID} AND user_id = '%[1]s'))
+      AND %[2]s
+)`, escapeValue(targetUser), timeClause)
+}
+
+func buildUserFromClause(targetUser, timeClause string, needProfile, lowMemory bool, profileCols map[string]struct{}) string {
+	esc := escapeValue(targetUser)
+	source := "events FINAL"
+	if lowMemory {
+		source = dedupEventsSource(userEventKeys(targetUser, timeClause), timeClause)
+	}
+	fromClause := fmt.Sprintf(`%[2]s
 LEFT JOIN (
-    SELECT project_id, device_id, user_id AS mapped_user_id
+    SELECT device_id, user_id AS mapped_user_id
     FROM device_user_map FINAL
-    WHERE project_id = {projectID:UUID}
+    WHERE project_id = {projectID:UUID} AND (user_id = '%[1]s' OR device_id = '%[1]s')
 ) m
-ON events.project_id = m.project_id AND events.device_id = m.device_id AND events.device_id != ''`
+ON events.device_id = m.device_id AND events.device_id != ''`, esc, source)
 	if needProfile {
-		fromClause += `
-LEFT JOIN user_profiles AS uprof FINAL
-ON uprof.project_id = {projectID:UUID} AND uprof.user_id = coalesce(nullIf(events.user_id, ''), nullIf(mapped_user_id, ''))`
+		fromClause += fmt.Sprintf(`
+LEFT JOIN (
+    %s
+) AS uprof
+ON uprof.user_id = coalesce(nullIf(events.user_id, ''), nullIf(mapped_user_id, ''))`,
+			buildUserProfilesSubquery(profileCols, fmt.Sprintf("user_id = '%s'", esc)))
 	}
 	return fromClause
 }
 
-func buildUserWhereClause(st *stages, src *UserSource) (string, error) {
+func buildUserWhereClause(st *stages, src *UserSource, timeClause string) (string, error) {
 	whereParts := []string{
 		eventProjectIDPredicate,
 		fmt.Sprintf("%s = '%s'", eventDistinctExpr, escapeValue(src.UserID)),
@@ -3103,16 +3399,7 @@ func buildUserWhereClause(st *stages, src *UserSource) (string, error) {
 		}
 		whereParts = append(whereParts, "("+clause+")")
 	}
-	if st.timeRange != nil {
-		tc, err := compileTimeRange(st.timeRange)
-		if err != nil {
-			return "", err
-		}
-		whereParts = append(whereParts, tc)
-	} else {
-		whereParts = append(whereParts, "time >= now() - INTERVAL 30 DAY")
-	}
-	return strings.Join(whereParts, " AND "), nil
+	return strings.Join(append(whereParts, timeClause), " AND "), nil
 }
 
 func compileUserAggregate(
@@ -3148,7 +3435,7 @@ func compileUserAggregate(
 	return &CompiledQuery{SQL: sql, Mode: "aggregate"}, nil
 }
 
-func compileUser(q *Query, src *UserSource, projectID string, defaultLimit int) (*CompiledQuery, error) {
+func compileUser(q *Query, src *UserSource, projectID string, defaultLimit int, opts CompileOptions) (*CompiledQuery, error) {
 	// projectID is bound via ClickHouse named parameter {projectID:UUID} at execution time.
 	_ = projectID
 	st := extractStages(q)
@@ -3159,9 +3446,17 @@ func compileUser(q *Query, src *UserSource, projectID string, defaultLimit int) 
 	}
 	limit = clampQueryLimit(limit)
 
-	needProfile := userQueryNeedsProfile(&st)
-	fromClause := buildUserFromClause(needProfile)
-	whereStr, err := buildUserWhereClause(&st, src)
+	timeClause := "time >= now() - INTERVAL 30 DAY"
+	if st.timeRange != nil {
+		var err error
+		timeClause, err = compileTimeRange(st.timeRange)
+		if err != nil {
+			return nil, err
+		}
+	}
+	profileCols, needProfile := userQueryProfileCols(&st)
+	fromClause := buildUserFromClause(src.UserID, timeClause, needProfile, opts.LowMemory, profileCols)
+	whereStr, err := buildUserWhereClause(&st, src, timeClause)
 	if err != nil {
 		return nil, err
 	}
@@ -3298,7 +3593,7 @@ WHERE %s`, whereStr)
 
 // --- Formula queries ---
 
-func compileFormula(q *Query, src *FormulaSource, projectID string, defaultLimit int) (*CompiledQuery, error) { //nolint:gocyclo // formula compilation handles multiple stage/metric combinations in one pass.
+func compileFormula(q *Query, src *FormulaSource, projectID string, defaultLimit int, opts CompileOptions) (*CompiledQuery, error) { //nolint:gocyclo // formula compilation handles multiple stage/metric combinations in one pass.
 	// projectID is bound via ClickHouse named parameter {projectID:UUID} at execution time.
 	_ = projectID
 	st := extractStages(q)
@@ -3334,12 +3629,16 @@ func compileFormula(q *Query, src *FormulaSource, projectID string, defaultLimit
 	allRefs = append(allRefs, src.Expr.Right...)
 
 	needs := eventIdentityNeeds{
+		profileCols:         make(map[string]struct{}),
 		sessionRefs:         make(map[string]struct{}),
 		userLastSessionRefs: make(map[string]struct{}),
 	}
 	checkFormulaField := func(field string) {
 		if field == "" {
 			return
+		}
+		if isEventMapField(field) {
+			needs.needEventMaps = true
 		}
 		if isSessionField(field) {
 			needs.needSessions = true
@@ -3354,6 +3653,7 @@ func compileFormula(q *Query, src *FormulaSource, projectID string, defaultLimit
 		}
 		if strings.HasPrefix(canonicalizeField(field), "user.") {
 			needs.needProfile = true
+			addProfileCols(needs.profileCols, field)
 		}
 	}
 	for _, ref := range allRefs {
@@ -3379,13 +3679,23 @@ func compileFormula(q *Query, src *FormulaSource, projectID string, defaultLimit
 	if needs.needIdentity {
 		uniqueDefaultExpr = eventDistinctExpr
 	}
+	var eventTypes []string
+	for _, ref := range allRefs {
+		eventTypes = append(eventTypes, fmt.Sprintf("'%s'", escapeValue(ref.EventType)))
+	}
+	eventFilter := fmt.Sprintf("event_type IN (%s)", strings.Join(eventTypes, ", "))
+
 	fromClause, err := buildEventFromClause(
 		needs.needIdentity,
 		needs.needProfile,
 		needs.needSessions,
 		needs.needUserLastSession,
+		needs.profileCols,
 		needs.sessionRefs,
 		needs.userLastSessionRefs,
+		opts.LowMemory && needs.needEventMaps,
+		eventFilter,
+		timeClause,
 	)
 	if err != nil {
 		return nil, err
@@ -3444,15 +3754,9 @@ func compileFormula(q *Query, src *FormulaSource, projectID string, defaultLimit
 	selectCols = append(selectCols, metricExprs...)
 	selectCols = append(selectCols, fmt.Sprintf("%s AS value", formulaExpr.String()))
 
-	// Build WHERE with all event types from the formula
-	var eventTypes []string
-	for _, ref := range allRefs {
-		eventTypes = append(eventTypes, fmt.Sprintf("'%s'", escapeValue(ref.EventType)))
-	}
-
-	where := fmt.Sprintf("%s AND event_type IN (%s) AND %s",
+	where := fmt.Sprintf("%s AND %s AND %s",
 		eventProjectIDPredicate,
-		strings.Join(eventTypes, ", "), timeClause)
+		eventFilter, timeClause)
 	if len(whereParts) > 0 {
 		where += " AND " + strings.Join(whereParts, " AND ")
 	}
@@ -3470,7 +3774,11 @@ func compileFormula(q *Query, src *FormulaSource, projectID string, defaultLimit
 
 	sql += fmt.Sprintf(" LIMIT %d", limit)
 
-	return &CompiledQuery{SQL: sql, Mode: "formula"}, nil
+	return &CompiledQuery{
+		SQL:   sql,
+		Mode:  "formula",
+		Hints: ExecutionHints{DisableSkipIndexesUnderFinal: true},
+	}, nil
 }
 
 func formulaMetricExpr(
@@ -3564,23 +3872,18 @@ func compileFields(q *Query, projectID string) (*CompiledQuery, error) {
         SELECT field, category FROM VALUES('field String, category String', %s)
     )
     UNION ALL
-    SELECT concat('event_properties.', key) AS field, 'event_property' AS category, 2 AS sort_order
+    SELECT entry.1 AS field, entry.2 AS category, entry.3 AS sort_order
     FROM (
-        SELECT DISTINCT arrayJoin(mapKeys(event_properties)) AS key
-        FROM events
-        WHERE %s AND %s
-    )
-    UNION ALL
-    SELECT concat('user_properties.', key) AS field, 'user_property' AS category, 3 AS sort_order
-    FROM (
-        SELECT DISTINCT arrayJoin(mapKeys(user_properties)) AS key
+        SELECT DISTINCT arrayJoin(arrayConcat(
+            arrayMap(k -> (concat('event_properties.', k), 'event_property', toUInt8(2)), event_properties.keys),
+            arrayMap(k -> (concat('user_properties.', k), 'user_property', toUInt8(3)), user_properties.keys)
+        )) AS entry
         FROM events
         WHERE %s AND %s
     )
 ) ORDER BY sort_order, field
 LIMIT %d`,
 		strings.Join(staticRows, ", "),
-		projectIDPredicate, timeClause,
 		projectIDPredicate, timeClause,
 		limitOr(s.limit, 500),
 	)
@@ -3646,7 +3949,7 @@ LEFT JOIN (
     FROM (
         SELECT event_type, key, count() AS cnt
         FROM events
-        ARRAY JOIN mapKeys(event_properties) AS key
+        ARRAY JOIN event_properties.keys AS key
         WHERE %s AND %s
         GROUP BY event_type, key
     ) AS ek
@@ -3659,7 +3962,7 @@ LEFT JOIN (
     FROM (
         SELECT event_type, key, count() AS cnt
         FROM events
-        ARRAY JOIN mapKeys(user_properties) AS key
+        ARRAY JOIN user_properties.keys AS key
         WHERE %s AND %s
         GROUP BY event_type, key
     ) AS uk

@@ -39,7 +39,18 @@ const (
 	// These keep the query of a deletion short.
 	maxErasuresAtOnce = 100
 	maxDevicesAtOnce  = 5_000
+	// Low-memory settings for erasure lookups and lightweight deletes so they
+	// stay well inside a 512 MB server cap alongside queries and merges.
+	erasureBlockSize = 8192
 )
+
+func erasureCtx(ctx context.Context) context.Context {
+	return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+		"max_threads":       1,
+		"max_final_threads": 1,
+		"max_block_size":    erasureBlockSize,
+	}))
+}
 
 const (
 	// Before a deletion, which adds as many replaced parts as its table has, one may
@@ -96,6 +107,7 @@ func eventTables() []eventTable {
 // the next backup copy them again. Then it waits until earlier deletions have left
 // room for one more.
 func deleteRows(ctx context.Context, ch driver.Conn, table, where string, args ...any) error {
+	ctx = erasureCtx(ctx)
 	var found uint64
 	err := ch.QueryRow(ctx, "SELECT count() FROM (SELECT 1 FROM "+table+" WHERE "+where+" LIMIT 1)", args...).Scan(&found)
 	if err != nil {
@@ -494,6 +506,7 @@ func (s *ErasureService) audit(ctx context.Context, action string, e *Erasure, b
 }
 
 func (s *ErasureService) countUser(ctx context.Context, projectID, userID string) (uint64, error) {
+	ctx = erasureCtx(ctx)
 	rows, err := findUserRows(ctx, s.ch, projectID, userID, time.Time{})
 	if err != nil {
 		return 0, err
@@ -622,6 +635,7 @@ type userRows struct {
 	named, unnamed, events string
 	profile, links         string
 	args                   []any
+	hasDevices             bool
 }
 
 // findUserRows looks at rows stored until a time, or at all if it is zero.
@@ -646,8 +660,9 @@ func findUserRows(ctx context.Context, ch driver.Conn, projectID, userID string,
 	if err != nil {
 		return nil, fmt.Errorf("find user's devices: %w", err)
 	}
-	if devices > 0 { // the wider condition cannot use the index of users
-		r.events = "((" + r.named + ") OR (" + r.unnamed + "))"
+	if devices > 0 { // the wider condition still prunes events_by_user's (project_id, user_id) primary key
+		r.hasDevices = true
+		r.events = inProject + " AND user_id IN ({userID:String}, '') AND ((" + r.named + ") OR (" + r.unnamed + "))"
 	}
 	return r, nil
 }
@@ -731,8 +746,9 @@ func applyErasures(ctx context.Context, ch driver.Conn, batch []erasing) error {
 			unnamed, more := some.where("device_", "device_id", eventWritten)
 			events, args = "(("+events+") OR (user_id = '' AND "+unnamed+"))", append(args, more...)
 		}
-		// Sessions name no user, so they need the events.
-		err := remove("sessions_agg", "(project_id, session_id) IN (SELECT project_id, session_id FROM events WHERE "+events+" AND session_id != '')", args...)
+		// Resolve affected sessions once via events_by_user (primary key on user_id)
+		// rather than embedding a subquery that ClickHouse re-runs for every sessions_agg part.
+		err := deleteErasedSessions(ctx, ch, events, args)
 		for _, table := range []string{"events", tableByUser, "choice_exposures"} {
 			if err == nil {
 				err = remove(table, events, args...)
@@ -763,8 +779,46 @@ func applyErasures(ctx context.Context, ch driver.Conn, batch []erasing) error {
 	return remove(tableLinks, links, args...)
 }
 
+// deleteErasedSessions deletes the sessions of erased events. It reads their IDs a
+// page at a time, because a user can have very many, and in a subquery ClickHouse
+// would look for the events again for each part of sessions_agg.
+func deleteErasedSessions(ctx context.Context, ch driver.Conn, eventsWhere string, args []any) error {
+	var afterProject, afterSession string
+	for {
+		var projects, sessions []string
+		err := ch.QueryRow(erasureCtx(ctx), `
+			SELECT groupArray(project), groupArray(session_id) FROM (
+				SELECT DISTINCT toString(project_id) AS project, session_id FROM `+tableByUser+`
+				WHERE `+eventsWhere+` AND session_id != ''
+					AND (toString(project_id), session_id) > ({afterProject:String}, {afterSession:String})
+				ORDER BY project, session_id LIMIT {page:UInt32}
+			)`,
+			append(slices.Clone(args), db.Param("afterProject", afterProject), db.Param("afterSession", afterSession), db.Param("page", maxDevicesAtOnce))...,
+		).Scan(&projects, &sessions)
+		if err != nil {
+			return fmt.Errorf("find sessions of erased users: %w", err)
+		}
+		byProject := map[string][]string{}
+		for i, project := range projects {
+			byProject[project] = append(byProject[project], sessions[i])
+		}
+		for project, ids := range byProject {
+			err = deleteRows(ctx, ch, "sessions_agg", inProject+" AND session_id IN {sessions:Array(String)}",
+				db.Param("projectID", project), db.Param("sessions", ids))
+			if err != nil {
+				return fmt.Errorf("erase users from sessions_agg: %w", err)
+			}
+		}
+		if len(projects) < maxDevicesAtOnce {
+			return nil
+		}
+		afterProject, afterSession = projects[len(projects)-1], sessions[len(sessions)-1]
+	}
+}
+
 // userDevices returns the devices whose latest user is the erased one.
 func userDevices(ctx context.Context, ch driver.Conn, e *erasing) ([]string, error) {
+	ctx = erasureCtx(ctx)
 	rows, err := findUserRows(ctx, ch, e.ProjectID, e.UserID, e.until)
 	if err != nil {
 		return nil, err

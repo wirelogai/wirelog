@@ -321,7 +321,7 @@ func TestStartReportsABrokenServer(t *testing.T) {
 	require.ErrorIs(t, err, ErrExited)
 	_, err = Start(t.Context(), &Config{Binary: "/does/not/exist", DataDir: t.TempDir(), MemoryMB: 1024})
 	require.Error(t, err)
-	_, err = Start(t.Context(), &Config{DataDir: t.TempDir(), MemoryMB: 100})
+	_, err = Start(t.Context(), &Config{DataDir: t.TempDir(), MemoryMB: minMemoryMB - 1})
 	require.ErrorIs(t, err, errMemoryTooLow)
 }
 
@@ -436,14 +436,124 @@ func TestReplacedPartsAreNotKept(t *testing.T) {
 func TestLimitsFollowTheCap(t *testing.T) {
 	conn := connect(t, start(t, &Config{}).MainDSN())
 	for name, want := range map[string]int{
-		"merges_mutations_memory_usage_soft_limit": 1024 * bytesPerMB / 100 * mergesMemoryPercent,
-		"max_temporary_data_on_disk_size":          1024 * bytesPerMB * tempDiskShare,
-		"concurrent_threads_soft_limit_num":        16,
+		"merges_mutations_memory_usage_soft_limit":                    1024 * bytesPerMB / 100 * mergesMemoryPercent,
+		"max_temporary_data_on_disk_size":                             1024 * bytesPerMB * tempDiskShare,
+		"concurrent_threads_soft_limit_num":                           16,
+		"logger.async":                                                0,
+		"mark_cache_size":                                             1024 * bytesPerMB / markCacheShare,
+		"index_mark_cache_size":                                       1024 * bytesPerMB / markCacheShare / 2,
+		"query_condition_cache_size":                                  1024 * bytesPerMB / conditionCacheShare,
+		"compiled_expression_cache_size":                              1024 * bytesPerMB / compiledCacheShare,
+		"max_thread_pool_free_size":                                   16,
+		"io_thread_pool_queue_size":                                   256,
+		"format_parsing_thread_pool_queue_size":                       100,
+		"prefixes_deserialization_thread_pool_thread_pool_queue_size": 100,
+		"max_iceberg_manifest_decode_thread_pool_size":                16,
+		"iceberg_manifest_decode_thread_pool_queue_size":              16,
+		"ai_function_max_thread_pool_size":                            16,
+		"ai_function_thread_pool_queue_size":                          16,
+		"max_active_parts_loading_thread_pool_size":                   4,
+		"max_outdated_parts_loading_thread_pool_size":                 2,
+		"max_parts_cleaning_thread_pool_size":                         4,
+		"async_insert_threads":                                        0,
+		"background_schedule_pool_initial_size":                       1,
+		"background_streaming_schedule_pool_size":                     2,
+		"jemalloc_enable_background_threads":                          0,
+		"jemalloc_merge_tree_arenas":                                  0,
+		"use_separate_cache_arena":                                    0,
+		"cgroups_memory_usage_observer_wait_time":                     0,
+		"global_profiler_cpu_time_period_ns":                          0,
+		"global_profiler_real_time_period_ns":                         0,
+		"background_pool_size":                                        2,
+		"background_merges_mutations_concurrency_ratio":               2,
 	} {
 		var got string
 		require.NoError(t, conn.QueryRow(t.Context(), "SELECT value FROM system.server_settings WHERE name = '"+name+"'").Scan(&got))
 		assert.Equal(t, strconv.Itoa(want), got, name)
 	}
+	for name, want := range map[string]string{
+		"vertical_merge_algorithm_min_rows_to_activate":    "1",
+		"vertical_merge_algorithm_min_columns_to_activate": "1",
+		"max_compress_block_size":                          strconv.Itoa(256 << 10),
+		"merge_max_block_size":                             "4096",
+		"merge_max_block_size_bytes":                       strconv.Itoa(2 << 20),
+		"max_merge_delayed_streams_for_parallel_write":     "8",
+		"max_parts_to_merge_at_once":                       "10",
+		"parts_to_delay_insert":                            "300",
+		"parts_to_throw_insert":                            "600",
+	} {
+		var got string
+		require.NoError(t, conn.QueryRow(t.Context(), "SELECT value FROM system.merge_tree_settings WHERE name = '"+name+"'").Scan(&got))
+		assert.Equal(t, want, got, name)
+	}
+	for name, want := range map[string]string{
+		"max_block_size":              "16384",
+		"min_insert_block_size_rows":  "16384",
+		"min_insert_block_size_bytes": strconv.Itoa(16 << 20),
+		"max_insert_block_size":       "16384",
+	} {
+		var got string
+		require.NoError(t, conn.QueryRow(t.Context(), "SELECT value FROM system.settings WHERE name = '"+name+"'").Scan(&got))
+		assert.Equal(t, want, got, name)
+	}
+}
+
+func TestSmallMemoryCapLimitsMergesAndAllowsMutations(t *testing.T) {
+	s, err := Start(t.Context(), &Config{DataDir: filepath.Join(t.TempDir(), "clickhouse"), MemoryMB: 512})
+	require.NoError(t, err)
+	t.Cleanup(s.Kill)
+	conn := connect(t, s.MainDSN())
+
+	for name, want := range map[string]string{
+		"background_pool_size":                          "1",
+		"background_merges_mutations_concurrency_ratio": "1",
+	} {
+		var got string
+		require.NoError(t, conn.QueryRow(t.Context(), "SELECT value FROM system.server_settings WHERE name = '"+name+"'").Scan(&got))
+		assert.Equal(t, want, got, name)
+	}
+	for name, want := range map[string]string{
+		"number_of_free_entries_in_pool_to_execute_mutation": "0",
+		"max_compress_block_size":                            strconv.Itoa(128 << 10),
+		"merge_max_block_size":                               "512",
+		"merge_max_block_size_bytes":                         strconv.Itoa(512 << 10),
+		"max_merge_delayed_streams_for_parallel_write":       "2",
+		"max_parts_to_merge_at_once":                         "6",
+		"parts_to_delay_insert":                              "150",
+		"parts_to_throw_insert":                              "300",
+	} {
+		var got string
+		require.NoError(t, conn.QueryRow(t.Context(), "SELECT value FROM system.merge_tree_settings WHERE name = '"+name+"'").Scan(&got))
+		assert.Equal(t, want, got, name)
+	}
+	for name, want := range map[string]string{
+		"max_block_size":              "8192",
+		"min_insert_block_size_rows":  "8192",
+		"min_insert_block_size_bytes": strconv.Itoa(8 << 20),
+		"max_insert_block_size":       "8192",
+	} {
+		var got string
+		require.NoError(t, conn.QueryRow(t.Context(), "SELECT value FROM system.settings WHERE name = '"+name+"'").Scan(&got))
+		assert.Equal(t, want, got, name)
+	}
+
+	// Migrations apply sessions_agg's merge cap cleanly and leave all expected tables/views intact.
+	sqlite, err := db.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "wirelog.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlite.Close() })
+	require.NoError(t, db.Migrate(t.Context(), sqlite, conn))
+	require.NoError(t, db.CheckComplete(t.Context(), sqlite, conn))
+	var engineFull string
+	require.NoError(t, conn.QueryRow(t.Context(), "SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND name = 'sessions_agg'").Scan(&engineFull))
+	assert.Contains(t, engineFull, "max_parts_to_merge_at_once = 3")
+
+	// Mutations must still execute when the merge pool has a single slot.
+	require.NoError(t, conn.Exec(t.Context(), "CREATE TABLE m (id UInt64) ENGINE = MergeTree ORDER BY id"))
+	require.NoError(t, conn.Exec(t.Context(), "INSERT INTO m VALUES (1), (2)"))
+	require.NoError(t, conn.Exec(t.Context(), "DELETE FROM m WHERE id = 1"))
+	var left uint64
+	require.NoError(t, conn.QueryRow(t.Context(), "SELECT count() FROM m").Scan(&left))
+	assert.EqualValues(t, 1, left)
 }
 
 // A killed server leaves its config, which holds the bucket's secret.

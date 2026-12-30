@@ -146,9 +146,11 @@ ORDER BY (project_id, user_id)
 ```
 ENGINE = AggregatingMergeTree()
 ORDER BY (project_id, session_id)
+SETTINGS index_granularity = 8192, max_parts_to_merge_at_once = 3
 ```
 
 - Session-level aggregate table populated by `sessions_agg_mv` from `events`.
+- `max_parts_to_merge_at_once = 3` (migration `006_sessions_agg_merge_settings.sql`) bounds horizontal merge memory because `AggregatingMergeTree` does not support vertical merges.
 - One logical row per `(project_id, session_id)` after state merge.
 - Used for:
   - `sessions` source (session metrics)

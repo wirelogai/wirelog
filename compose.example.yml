@@ -44,7 +44,7 @@ services:
       # Optional, with their defaults:
       # WIRELOG_BACKUP_INTERVAL: 6h
       # WIRELOG_BACKUP_RETAIN_DAYS: 30
-      # WIRELOG_CLICKHOUSE_MEMORY_MB: 2048
+      # WIRELOG_CLICKHOUSE_MEMORY_MB: 2048 (512 on a small server)
       # Passwords and keys can also come from files, as with Docker secrets:
       # WIRELOG_ADMIN_PASSWORD_FILE: /run/secrets/wirelog_admin_password
 

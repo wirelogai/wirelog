@@ -508,3 +508,55 @@ func TestExtractURLComponents(t *testing.T) {
 		})
 	}
 }
+
+func TestReadTrackRequest(t *testing.T) {
+	t.Run("batch with top-level defaults and large integer", func(t *testing.T) {
+		body := []byte(`{
+			"origin": "server",
+			"clientOriginated": false,
+			"ignored": {"nested": [1, 2, 3]},
+			"events": [
+				{"event_type": "signup", "event_properties": {"big": 9007199254740993}},
+				{"event_type": "purchase", "origin": "client"}
+			]
+		}`)
+		events, err := ReadTrackRequest(body, 10)
+		require.NoError(t, err)
+		require.Len(t, events, 2)
+		assert.Equal(t, "signup", events[0].EventType)
+		assert.Equal(t, "server", events[0].Origin)
+		norm := NormalizeTrackEvent(&events[0])
+		assert.Equal(t, "9007199254740993", norm.EventProperties["big"])
+		assert.Equal(t, "client", events[1].Origin)
+	})
+
+	t.Run("single event", func(t *testing.T) {
+		events, err := ReadTrackRequest([]byte(`{"event_type":"ping","user_id":"u1"}`), 10)
+		require.NoError(t, err)
+		require.Len(t, events, 1)
+		assert.Equal(t, "ping", events[0].EventType)
+		assert.Equal(t, "u1", events[0].UserID)
+	})
+
+	t.Run("too many events", func(t *testing.T) {
+		_, err := ReadTrackRequest([]byte(`{"events":[{"event_type":"a"},{"event_type":"b"},{"event_type":"c"}]}`), 2)
+		require.ErrorIs(t, err, ErrTooManyEvents)
+	})
+
+	t.Run("events null and non-array", func(t *testing.T) {
+		events, err := ReadTrackRequest([]byte(`{"events":null,"event_type":"fallback"}`), 10)
+		require.NoError(t, err)
+		require.Len(t, events, 1)
+		assert.Equal(t, "fallback", events[0].EventType)
+
+		_, err = ReadTrackRequest([]byte(`{"events":"bad"}`), 10)
+		require.Error(t, err)
+
+		_, err = ReadTrackRequest([]byte(`[]`), 10)
+		require.Error(t, err)
+
+		events, err = ReadTrackRequest([]byte(`null`), 10)
+		require.NoError(t, err)
+		assert.Nil(t, events)
+	})
+}

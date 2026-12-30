@@ -302,6 +302,18 @@ func AnonymizeIP(ip, mode, projectID string, key []byte) string {
 	}
 }
 
+// Shared empty property containers avoid per-event map allocations when optional
+// buckets (such as user_properties, bools, or nulls) are empty. Callers must
+// never mutate NormalizedTrackEvent or EnrichedEvent property maps.
+//
+//nolint:gochecknoglobals // read-only empty sentinels
+var (
+	emptyStringMap   = map[string]string{}
+	emptyFloatMap    = map[string]float64{}
+	emptyBoolMap     = map[string]uint8{}
+	emptyStringSlice = []string{}
+)
+
 // EnrichEvent adds what the server knows: the user agent, the address as
 // AnonymizeIP leaves it, and request metadata such as trusted-proxy geo headers.
 func EnrichEvent(raw *NormalizedTrackEvent, ip, userAgentStr string, meta *EnrichmentContext) EnrichedEvent {
@@ -323,36 +335,36 @@ func EnrichEvent(raw *NormalizedTrackEvent, ip, userAgentStr string, meta *Enric
 
 	props := raw.EventProperties
 	if props == nil {
-		props = make(map[string]string)
+		props = emptyStringMap
 	}
 	propsNum := raw.EventPropertiesNum
 	if propsNum == nil {
-		propsNum = make(map[string]float64)
+		propsNum = emptyFloatMap
 	}
 	propsBool := raw.EventPropertiesBool
 	if propsBool == nil {
-		propsBool = make(map[string]uint8)
+		propsBool = emptyBoolMap
 	}
 	propsNull := raw.EventPropertiesNull
 	if propsNull == nil {
-		propsNull = []string{}
+		propsNull = emptyStringSlice
 	}
 
 	userProps := raw.UserProperties
 	if userProps == nil {
-		userProps = make(map[string]string)
+		userProps = emptyStringMap
 	}
 	userPropsNum := raw.UserPropertiesNum
 	if userPropsNum == nil {
-		userPropsNum = make(map[string]float64)
+		userPropsNum = emptyFloatMap
 	}
 	userPropsBool := raw.UserPropertiesBool
 	if userPropsBool == nil {
-		userPropsBool = make(map[string]uint8)
+		userPropsBool = emptyBoolMap
 	}
 	userPropsNull := raw.UserPropertiesNull
 	if userPropsNull == nil {
-		userPropsNull = []string{}
+		userPropsNull = emptyStringSlice
 	}
 
 	// Extract promoted page/referrer fields from event properties.
@@ -529,57 +541,121 @@ func ParseCloudflareGeoHeaders(getHeader func(string) string) CloudflareGeo {
 // ErrTooManyEvents means that a request holds more events than it may.
 var ErrTooManyEvents = errors.New("too many events")
 
-// limitedEvents stops reading at the first event that is too many. An event of
-// two bytes takes almost 200 in memory.
-type limitedEvents struct {
-	events []TrackEvent
-	most   int
+var (
+	errEventsList    = errors.New("events must be a list")
+	errRequestObject = errors.New("track request must be a JSON object")
+)
+
+// ReadTrackRequest reads the body of a /track request with at most the given
+// number of events. Streaming the top-level object keeps the JSON decoder's
+// buffer small (~512 B per event) instead of buffering the entire batch twice.
+func ReadTrackRequest(body []byte, maxEvents int) ([]TrackEvent, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("read events: %w", err)
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if tok != json.Delim('{') {
+		return nil, fmt.Errorf("read events: %w", errRequestObject)
+	}
+
+	var req TrackRequest
+	for dec.More() {
+		keyTok, keyErr := dec.Token()
+		if keyErr != nil {
+			return nil, fmt.Errorf("read events: %w", keyErr)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, fmt.Errorf("read events: %w", errRequestObject)
+		}
+		err = decodeTrackField(dec, &req, key, maxEvents, len(body))
+		if err != nil {
+			return nil, err
+		}
+	}
+	_, err = dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("read events: %w", err)
+	}
+	return NormalizeEvents(&req), nil
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (l *limitedEvents) UnmarshalJSON(raw []byte) error {
-	l.events = nil
-	if string(raw) == propertyNull {
-		return nil
+func decodeTrackField(dec *json.Decoder, req *TrackRequest, key string, maxEvents, bodyLen int) error {
+	const eventsKey = "events"
+	var err error
+	switch strings.ToLower(key) {
+	case eventsKey:
+		req.Events, err = decodeTrackEvents(dec, maxEvents, bodyLen)
+		return err
+	case "event_type":
+		err = dec.Decode(&req.EventType)
+	case "user_id":
+		err = dec.Decode(&req.UserID)
+	case "device_id":
+		err = dec.Decode(&req.DeviceID)
+	case "session_id":
+		err = dec.Decode(&req.SessionID)
+	case "time":
+		err = dec.Decode(&req.Time)
+	case "event_properties":
+		err = dec.Decode(&req.EventProperties)
+	case "user_properties":
+		err = dec.Decode(&req.UserProperties)
+	case "insert_id":
+		err = dec.Decode(&req.InsertID)
+	case "library":
+		err = dec.Decode(&req.Library)
+	case "origin":
+		err = dec.Decode(&req.Origin)
+	case "clientoriginated":
+		err = dec.Decode(&req.ClientOriginated)
+	case "client_originated":
+		err = dec.Decode(&req.ClientOriginatedSnake)
+	default:
+		var discard json.RawMessage
+		err = dec.Decode(&discard)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	start, err := dec.Token()
-	if err != nil || start != json.Delim('[') {
-		return errEventsList
-	}
-	for dec.More() {
-		if len(l.events) == l.most {
-			return ErrTooManyEvents
-		}
-		var event TrackEvent
-		err = dec.Decode(&event)
-		if err != nil {
-			return fmt.Errorf("read event: %w", err)
-		}
-		l.events = append(l.events, event)
+	if err != nil {
+		return fmt.Errorf("read events: %w", err)
 	}
 	return nil
 }
 
-var errEventsList = errors.New("events must be a list")
-
-// ReadTrackRequest reads the body of a /track request with at most the given
-// number of events.
-func ReadTrackRequest(body []byte, maxEvents int) ([]TrackEvent, error) {
-	req := struct {
-		TrackRequest
-
-		Events limitedEvents `json:"events"`
-	}{Events: limitedEvents{most: maxEvents}}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	err := dec.Decode(&req)
+func decodeTrackEvents(dec *json.Decoder, maxEvents, bodyLen int) ([]TrackEvent, error) {
+	tok, err := dec.Token()
 	if err != nil {
 		return nil, fmt.Errorf("read events: %w", err)
 	}
-	req.TrackRequest.Events = req.Events.events
-	return NormalizeEvents(&req.TrackRequest), nil
+	if tok == nil {
+		return nil, nil
+	}
+	if tok != json.Delim('[') {
+		return nil, fmt.Errorf("read events: %w", errEventsList)
+	}
+	const bytesPerEventHint = 512
+	hint := min(maxEvents, max(bodyLen/bytesPerEventHint, 8))
+	events := make([]TrackEvent, 0, hint)
+	for dec.More() {
+		if len(events) == maxEvents {
+			return nil, fmt.Errorf("read events: %w", ErrTooManyEvents)
+		}
+		var event TrackEvent
+		err = dec.Decode(&event)
+		if err != nil {
+			return nil, fmt.Errorf("read event: %w", err)
+		}
+		events = append(events, event)
+	}
+	_, err = dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("read events: %w", err)
+	}
+	return events, nil
 }
 
 // NormalizeEvents extracts TrackEvents from a TrackRequest, handling both single and batch formats.
@@ -624,14 +700,14 @@ func NormalizeEvents(req *TrackRequest) []TrackEvent {
 func NormalizeTrackEvent(raw *TrackEvent) NormalizedTrackEvent {
 	if raw == nil {
 		return NormalizedTrackEvent{
-			EventProperties:     map[string]string{},
-			EventPropertiesNum:  map[string]float64{},
-			EventPropertiesBool: map[string]uint8{},
-			EventPropertiesNull: []string{},
-			UserProperties:      map[string]string{},
-			UserPropertiesNum:   map[string]float64{},
-			UserPropertiesBool:  map[string]uint8{},
-			UserPropertiesNull:  []string{},
+			EventProperties:     emptyStringMap,
+			EventPropertiesNum:  emptyFloatMap,
+			EventPropertiesBool: emptyBoolMap,
+			EventPropertiesNull: emptyStringSlice,
+			UserProperties:      emptyStringMap,
+			UserPropertiesNum:   emptyFloatMap,
+			UserPropertiesBool:  emptyBoolMap,
+			UserPropertiesNull:  emptyStringSlice,
 		}
 	}
 
@@ -692,33 +768,40 @@ func normalizeProperties(props map[string]any) (
 	boolMap map[string]uint8,
 	nullKeys []string,
 ) {
-	stringsMap = make(map[string]string)
-	numberMap = make(map[string]float64)
-	boolMap = make(map[string]uint8)
-	nullKeys = []string{}
-
 	if len(props) == 0 {
-		return stringsMap, numberMap, boolMap, nullKeys
+		return emptyStringMap, emptyFloatMap, emptyBoolMap, emptyStringSlice
 	}
 
-	keys := make([]string, 0, len(props))
-	for k := range props {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	for _, key := range keys {
-		canonical, numeric, boolValue, isNull := normalizePropertyValue(props[key])
+	stringsMap = make(map[string]string, len(props))
+	for key, val := range props {
+		canonical, numeric, boolValue, isNull := normalizePropertyValue(val)
 		stringsMap[key] = canonical
 		if numeric != nil {
+			if numberMap == nil {
+				numberMap = make(map[string]float64)
+			}
 			numberMap[key] = *numeric
 		}
 		if boolValue != nil {
+			if boolMap == nil {
+				boolMap = make(map[string]uint8)
+			}
 			boolMap[key] = *boolValue
 		}
 		if isNull {
 			nullKeys = append(nullKeys, key)
 		}
+	}
+	if numberMap == nil {
+		numberMap = emptyFloatMap
+	}
+	if boolMap == nil {
+		boolMap = emptyBoolMap
+	}
+	if len(nullKeys) == 0 {
+		nullKeys = emptyStringSlice
+	} else if len(nullKeys) > 1 {
+		sort.Strings(nullKeys)
 	}
 
 	return stringsMap, numberMap, boolMap, nullKeys

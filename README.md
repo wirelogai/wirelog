@@ -12,7 +12,7 @@ Everything runs in one container: the server, its web pages, and the [ClickHouse
 
 ## Run It
 
-You need Docker and about 2 GB of free memory. No image is published yet, so build it once:
+You need Docker and 512 MB to 2 GB of free memory, [as you choose](docs/deployment.md#memory). No image is published yet, so build it once:
 
 ```bash
 git clone https://github.com/wirelogai/wirelog

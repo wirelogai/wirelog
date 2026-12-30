@@ -46,7 +46,7 @@ Use this as a guardrail for architectural and product decisions. If a change con
 ### Team-of-One Operability
 
 - WireLog is self-hosted. There is no hosted service, and no feature may need one.
-- One container, one volume, one bucket. It runs next to a small product on the same machine, with about 2 GB of memory.
+- One container, one volume, one bucket. It runs next to a small product on the same machine, with 512 MB to 2 GB of memory.
 - Settings fit in one short table. A working instance needs a password and a bucket.
 - New infrastructure dependencies require clear justification and operating cost trade-offs.
 - Prefer boring, observable, recoverable systems over clever distributed complexity.

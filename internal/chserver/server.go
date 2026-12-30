@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -171,10 +172,10 @@ func launch(ctx context.Context, cfg *Config, runDir string) (*Server, error) {
 		"CLICKHOUSE_WATCHDOG_ENABLE=0",
 		// Give freed memory back at once. ClickHouse compares its limit with what
 		// the allocator holds, which by default includes seconds of freed memory.
-		// Statements that needed half the limit were refused for want of memory.
-		// And use few arenas: by default there is one for each processor, and the
-		// small pieces that parts consist of leave gaps in all of them.
-		"MALLOC_CONF=dirty_decay_ms:0,percpu_arena:disabled,narenas:4",
+		// Cap per-thread caches at 4 KiB (default 32 KiB) so idle and active
+		// threads do not hoard multi-page slabs across dozens of threads, and
+		// use few arenas so small pieces do not fragment across every core.
+		"MALLOC_CONF=" + mallocConf(cfg.MemoryMB),
 	}
 	// Its own process group, so a terminal's Ctrl-C reaches only the supervisor.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -412,4 +413,12 @@ func removeAll(dir string) {
 	if err != nil {
 		log.Printf("remove %s: %v", dir, err)
 	}
+}
+
+func mallocConf(memoryMB int) string {
+	narenas := 4
+	if memoryMB <= smallMemoryMB {
+		narenas = 2
+	}
+	return "dirty_decay_ms:0,muzzy_decay_ms:0,percpu_arena:disabled,narenas:" + strconv.Itoa(narenas) + ",tcache_max:4096"
 }

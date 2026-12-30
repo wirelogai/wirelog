@@ -19,8 +19,17 @@ var (
 	ErrStopped = errors.New("the buffer is stopped")
 )
 
-// maxBatches is how many full batches may wait while flushes fail.
-const maxBatches = 10
+const (
+	// maxBatches is how many full batches may wait while flushes fail.
+	maxBatches = 10
+	// minHealthyFlush caps coalesced bursts to a moderate ClickHouse insert size
+	// without breaking callers or tests that use tiny Batch values.
+	minHealthyFlush = 2000
+	// retryBase and retryMax bound the pause between automatic flush retries after
+	// a failure, so callers do not hammer ClickHouse while it is recovering.
+	retryBase = 250 * time.Millisecond
+	retryMax  = 5 * time.Second
+)
 
 // Limits says when a buffer flushes and how much it holds.
 type Limits struct {
@@ -43,6 +52,9 @@ type FlushBuffer[T any] struct {
 	done    chan struct{}
 	items   []T
 	limits  Limits
+	// retryAt (UnixNano) and retryDelay pace automatic retries after a failed flush.
+	retryAt    int64
+	retryDelay time.Duration
 	// flushing is what a running flush holds; it still counts against the limits.
 	flushing int
 	// bytes is the size of all items, flushingBytes of those being flushed.
@@ -67,7 +79,7 @@ func (b *FlushBuffer[T]) run() {
 	for {
 		select {
 		case <-b.ticker.C:
-			_ = b.Flush(context.Background())
+			_ = b.flush(context.Background(), false)
 		case <-b.done:
 			return
 		}
@@ -97,27 +109,77 @@ func (b *FlushBuffer[T]) Push(items ...T) error {
 	}
 	b.items = append(b.items, items...)
 	b.bytes += bytes
-	batchFull := len(b.items) >= b.limits.Batch
+	shouldFlush := len(b.items) >= b.limits.Batch && (b.retryAt == 0 || time.Now().UnixNano() >= b.retryAt)
 	b.mu.Unlock()
 
-	if batchFull {
-		_ = b.Flush(context.Background())
+	if shouldFlush {
+		_ = b.flush(context.Background(), false)
 	}
 	return nil
 }
 
 // Flush hands on everything pushed before it was called.
 func (b *FlushBuffer[T]) Flush(ctx context.Context) error {
+	return b.flush(ctx, true)
+}
+
+func (b *FlushBuffer[T]) flush(ctx context.Context, explicit bool) error {
 	b.flushMu.Lock()
 	defer b.flushMu.Unlock()
 
 	b.mu.Lock()
-	batch := b.items
-	b.items, b.flushing, b.flushingBytes = nil, len(batch), b.bytes
-	b.mu.Unlock()
-	if len(batch) == 0 {
+	if !explicit && b.retryAt != 0 && time.Now().UnixNano() < b.retryAt {
+		b.mu.Unlock()
 		return nil
 	}
+	target := len(b.items)
+	b.mu.Unlock()
+
+	for target > 0 {
+		batch, err := b.flushOnce(ctx, target)
+		if err != nil {
+			return err
+		}
+		if batch == 0 {
+			return nil
+		}
+		target -= batch
+	}
+	return nil
+}
+
+// flushOnce sends up to one chunk of buffered items. While healthy it caps a
+// single flush at 2*Batch so bursts do not turn into giant ClickHouse inserts;
+// after a failure it drops to Batch so recovery needs less memory.
+func (b *FlushBuffer[T]) flushOnce(ctx context.Context, limit int) (int, error) {
+	b.mu.Lock()
+	if len(b.items) == 0 {
+		b.mu.Unlock()
+		return 0, nil
+	}
+	maxChunk := 0
+	if b.limits.Batch > 0 {
+		if b.retryDelay > 0 {
+			maxChunk = b.limits.Batch
+		} else {
+			maxChunk = max(b.limits.Batch*2, minHealthyFlush)
+		}
+	}
+	var batch []T
+	var batchBytes int
+	if maxChunk > 0 && len(b.items) > maxChunk {
+		n := min(maxChunk, limit)
+		batch = slices.Clone(b.items[:n])
+		b.items = slices.Clone(b.items[n:])
+		for i := range batch {
+			batchBytes += b.size(&batch[i])
+		}
+	} else {
+		batch, batchBytes = b.items, b.bytes
+		b.items = nil
+	}
+	b.flushing, b.flushingBytes = len(batch), batchBytes
+	b.mu.Unlock()
 
 	left, err := b.onFlush(ctx, batch)
 
@@ -130,11 +192,19 @@ func (b *FlushBuffer[T]) Flush(ctx context.Context) error {
 		}
 		b.items = append(slices.Clip(left), b.items...)
 		b.failingSince.CompareAndSwap(0, time.Now().UnixNano())
+		if b.retryDelay == 0 {
+			b.retryDelay = retryBase
+		} else {
+			b.retryDelay = min(b.retryDelay*2, retryMax)
+		}
+		b.retryAt = time.Now().Add(b.retryDelay).UnixNano()
 	} else {
 		b.failingSince.Store(0)
+		b.retryDelay = 0
+		b.retryAt = 0
 	}
 	b.flushing, b.flushingBytes = 0, 0
-	return err
+	return len(batch), err
 }
 
 // Shutdown refuses further items and flushes the rest.

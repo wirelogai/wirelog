@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -134,9 +135,15 @@ func New(ctx context.Context, opts *Options) (*App, error) {
 	a.Retention = &retention.Worker{Projects: a.Projects, Policies: a.Policies, Erasures: a.Erasures, CH: a.CH, Gate: a.gate}
 	a.router = a.routes(opts, auth.NewAdmin(sessionKey, opts.Config.AdminPassword, a.Instance), addressKey, ratelimit.New())
 
+	// Release startup-only allocations (notably the 64 MiB Argon2id working
+	// buffer in auth.NewAdmin) so an idle server starts near its live heap
+	// instead of holding startup garbage until the first periodic GC.
+	debug.FreeOSMemory()
+
 	workerCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	a.stopWorker = stop
 	a.worker.Go(func() { a.Retention.Run(workerCtx) })
+	a.worker.Go(func() { runIdleMemoryTrimmer(workerCtx) })
 	return a, nil
 }
 
@@ -204,11 +211,21 @@ func (a *App) storeEvents(ctx context.Context, events []service.EnrichedEvent) (
 		return events, err //nolint:wrapcheck // the service adds the operation
 	}
 	defer release()
-	// The buffer may need the full batch again, so it stays as it is.
-	kept := make([]service.EnrichedEvent, 0, len(events))
-	for i := range events {
-		if live[events[i].ProjectID] {
-			kept = append(kept, events[i])
+	allLive := true
+	for _, ok := range live {
+		if !ok {
+			allLive = false
+			break
+		}
+	}
+	kept := events
+	if !allLive {
+		// The buffer may need the full batch again, so it stays as it is.
+		kept = make([]service.EnrichedEvent, 0, len(events))
+		for i := range events {
+			if live[events[i].ProjectID] {
+				kept = append(kept, events[i])
+			}
 		}
 	}
 	kept, err = a.Erasures.WithoutErased(ctx, kept)

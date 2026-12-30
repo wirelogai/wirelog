@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"strconv"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"wirelog/internal/service"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // sender is a request whose body is being received. An empty network means a secret key.
@@ -131,4 +133,23 @@ func TestBodies_Deadline(t *testing.T) {
 		b.received(broken.ingestRequest, false)
 		assert.True(t, broken.deadlines[len(broken.deadlines)-1].Equal(past()), "the server must not wait for the rest of %d bytes", n)
 	}
+}
+
+func TestReadBody(t *testing.T) {
+	payload := bytes.Repeat([]byte("a"), 100)
+
+	got, err := readBody(bytes.NewReader(payload), int64(len(payload)), 100, true)
+	require.NoError(t, err)
+	assert.Equal(t, payload, got)
+
+	// Understated Content-Length still reads up to limit+1 to detect overflow.
+	over := bytes.Repeat([]byte("b"), 105)
+	got, err = readBody(bytes.NewReader(over), 20, 100, false)
+	require.NoError(t, err)
+	assert.Len(t, got, 101)
+
+	// Unknown Content-Length falls back cleanly.
+	got, err = readBody(bytes.NewReader(payload), -1, 100, false)
+	require.NoError(t, err)
+	assert.Equal(t, payload, got)
 }

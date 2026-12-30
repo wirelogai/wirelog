@@ -18,11 +18,19 @@ import (
 // column, or like a name inside the compiled SQL, must count the same events as
 // grouping by any other.
 func TestPropertyNamesDoNotChangeAnswers(t *testing.T) {
-	names := strings.Fields("event_type event_properties time distinct_id mapped_user_id null count unique_count value metric users level evts t1 cohort_week day user_id status")
+	names := strings.Fields("event_type event_properties time distinct_id mapped_user_id null count unique_count value metric users level evts t1 cohort_week day user_id status " +
+		"project_id device_id session_id event_code active_periods _wl_step _wl_periods periods dup_keys")
 	if all := os.Getenv("NAMES"); all != "" {
 		names = strings.Fields(all)
 	}
-	deps := setupDeps(t)
+	forEachMemorySize(t, func(t *testing.T, deps *testDeps) {
+		t.Helper()
+		checkPropertyNames(t, deps, names)
+	})
+}
+
+func checkPropertyNames(t *testing.T, deps *testDeps, names []string) {
+	t.Helper()
 	project := createTestProject(t, deps, "property names")
 	setPolicy(t, deps, project.ID, `{"queries_per_minute": 10000, "queries_per_hour": 100000}`)
 	now := time.Now().UTC().Truncate(time.Second)

@@ -210,6 +210,7 @@ func choiceConversionResultsSQL() string {
 			FROM events FINAL
 			WHERE project_id = {projectID:UUID}
 			  AND event_type = {conversionEvent:String}
+			  AND ({unit:String} = '' OR {unit:String} = 'user_id')
 			  AND user_id != ''
 			GROUP BY subject_key
 			UNION ALL
@@ -217,6 +218,7 @@ func choiceConversionResultsSQL() string {
 			FROM events FINAL
 			WHERE project_id = {projectID:UUID}
 			  AND event_type = {conversionEvent:String}
+			  AND ({unit:String} = '' OR {unit:String} = 'device_id')
 			  AND device_id != ''
 			GROUP BY subject_key
 			UNION ALL
@@ -224,6 +226,7 @@ func choiceConversionResultsSQL() string {
 			FROM events FINAL
 			WHERE project_id = {projectID:UUID}
 			  AND event_type = {conversionEvent:String}
+			  AND ({unit:String} = '' OR {unit:String} = 'session_id')
 			  AND session_id != ''
 			GROUP BY subject_key
 		)

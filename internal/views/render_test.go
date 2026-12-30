@@ -5,7 +5,18 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestLoadTemplates(t *testing.T) {
+	tmpl := loadTemplates()
+	require.NotNil(t, tmpl)
+	assert.NotNil(t, tmpl.Lookup("login.html"))
+	assert.NotNil(t, tmpl.Lookup("dashboard.html"))
+	assert.NotNil(t, tmpl.Lookup("project.html"))
+	assert.NotNil(t, tmpl.Lookup("settings.html"))
+	assert.NotNil(t, tmpl.Lookup("404.html"))
+}
 
 func TestTimeAgo(t *testing.T) {
 	now := time.Now()
