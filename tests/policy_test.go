@@ -80,12 +80,12 @@ func TestBytesPerDay(t *testing.T) {
 	event := `{"event_type":"big","event_properties":{"text":"` + strings.Repeat("x", 800) + `"}}`
 	profile := `{"user_id":"u","user_properties":{"text":"` + strings.Repeat("x", 800) + `"}}`
 
-	requireStatus(t, track(t, deps, project.PublicKey, event), http.StatusOK)
-	requireStatus(t, send(t, deps, http.MethodPost, "/identify", profile, withKey(project.PublicKey)), http.StatusOK)
-	limited := track(t, deps, project.PublicKey, event)
+	requireStatus(t, track(t, deps, project.SecretKey, event), http.StatusOK)
+	requireStatus(t, send(t, deps, http.MethodPost, "/identify", profile, withKey(project.SecretKey)), http.StatusOK)
+	limited := track(t, deps, project.SecretKey, event)
 	requireStatus(t, limited, http.StatusTooManyRequests)
 	assert.NotEmpty(t, limited.Header().Get("Retry-After"))
-	requireStatus(t, send(t, deps, http.MethodPost, "/identify", profile, withKey(project.PublicKey)), http.StatusTooManyRequests)
+	requireStatus(t, send(t, deps, http.MethodPost, "/identify", profile, withKey(project.SecretKey)), http.StatusTooManyRequests)
 	requireStatus(t, track(t, deps, other.PublicKey, event), http.StatusOK)
 }
 
@@ -94,10 +94,10 @@ func TestIdentifyCountsAgainstEventLimits(t *testing.T) {
 	project := createTestProject(t, deps, "Test Project")
 	setPolicy(t, deps, "", `{"events_per_minute": 2}`)
 	identify := func() int {
-		return send(t, deps, http.MethodPost, "/identify", `{"user_id":"u"}`, withKey(project.PublicKey)).Code
+		return send(t, deps, http.MethodPost, "/identify", `{"user_id":"u"}`, withKey(project.SecretKey)).Code
 	}
 	assert.Equal(t, http.StatusOK, identify())
-	requireStatus(t, track(t, deps, project.PublicKey, pageViewBody), http.StatusOK)
+	requireStatus(t, track(t, deps, project.SecretKey, pageViewBody), http.StatusOK)
 	assert.Equal(t, http.StatusTooManyRequests, identify())
 }
 
@@ -158,9 +158,9 @@ func TestRefusedEventsDoNotCount(t *testing.T) {
 	setPolicy(t, deps, "", fmt.Sprintf(`{"events_per_minute": 5, "bytes_per_day": %d}`, 4*len(body)))
 	require.NoError(t, deps.Buffer.Shutdown(t.Context()))
 	for range 4 {
-		requireStatus(t, track(t, deps, project.PublicKey, body), http.StatusServiceUnavailable)
+		requireStatus(t, track(t, deps, project.SecretKey, body), http.StatusServiceUnavailable)
 	}
-	requireStatus(t, track(t, deps, project.PublicKey, body), http.StatusTooManyRequests) // the bytes do count
+	requireStatus(t, track(t, deps, project.SecretKey, body), http.StatusTooManyRequests) // the bytes do count
 }
 
 // A refused request uses nothing up, so sending too much does not cost a day.
@@ -171,21 +171,76 @@ func TestRefusedRequestsDoNotCount(t *testing.T) {
 	batch := func(n int) string {
 		return `{"events":[` + strings.TrimSuffix(strings.Repeat(`{"event_type":"x"},`, n), ",") + `]}`
 	}
-	requireStatus(t, track(t, deps, project.PublicKey, batch(8)), http.StatusOK)
+	requireStatus(t, track(t, deps, project.SecretKey, batch(8)), http.StatusOK)
 	for range 5 {
-		rec := track(t, deps, project.PublicKey, batch(3))
+		rec := track(t, deps, project.SecretKey, batch(3))
 		requireStatus(t, rec, http.StatusTooManyRequests)
 		wait, err := strconv.Atoi(rec.Header().Get("Retry-After"))
 		require.NoError(t, err)
 		assert.True(t, wait > 0 && wait <= 60, "the minute refused it: %d", wait)
 	}
-	requireStatus(t, track(t, deps, project.PublicKey, batch(2)), http.StatusOK)
+	requireStatus(t, track(t, deps, project.SecretKey, batch(2)), http.StatusOK)
 	setPolicy(t, deps, project.ID, `{"events_per_minute":1000,"events_per_day":12}`)
-	rec := track(t, deps, project.PublicKey, batch(3))
+	rec := track(t, deps, project.SecretKey, batch(3))
 	requireStatus(t, rec, http.StatusTooManyRequests)
 	wait, err := strconv.Atoi(rec.Header().Get("Retry-After"))
 	require.NoError(t, err)
 	assert.Greater(t, wait, 60, "the day refused it")
-	requireStatus(t, track(t, deps, project.PublicKey, batch(2)), http.StatusOK)
+	requireStatus(t, track(t, deps, project.SecretKey, batch(2)), http.StatusOK)
 	requireStatus(t, track(t, deps, other.PublicKey, batch(8)), http.StatusOK)
+}
+
+// Everyone can have the public key, so whoever misuses it leaves the project's own
+// servers half of each limit.
+func TestPublicKeysGetHalfOfEachLimit(t *testing.T) {
+	batch := func(n int) string {
+		return `{"events":[` + strings.TrimSuffix(strings.Repeat(`{"event_type":"x"},`, n), ",") + `]}`
+	}
+	for _, limit := range []string{"events_per_minute", "events_per_hour", "events_per_day"} {
+		t.Run(limit, func(t *testing.T) {
+			deps := setupDeps(t)
+			project := createTestProject(t, deps, "Test Project")
+			setPolicy(t, deps, project.ID, `{"`+limit+`": 9}`)
+			requireStatus(t, track(t, deps, project.PublicKey, batch(6)), http.StatusTooManyRequests)
+			requireStatus(t, track(t, deps, project.PublicKey, batch(4)), http.StatusOK)
+			requireStatus(t, send(t, deps, http.MethodPost, "/identify", `{"user_id":"u"}`, withKey(project.PublicKey)), http.StatusOK)
+			requireStatus(t, track(t, deps, project.PublicKey, batch(1)), http.StatusTooManyRequests)
+			requireStatus(t, track(t, deps, project.SecretKey, batch(4)), http.StatusOK)
+			requireStatus(t, track(t, deps, project.SecretKey, batch(1)), http.StatusTooManyRequests)
+		})
+	}
+	t.Run("secret keys may use it all", func(t *testing.T) {
+		deps := setupDeps(t)
+		project := createTestProject(t, deps, "Test Project")
+		setPolicy(t, deps, project.ID, `{"events_per_minute": 9}`)
+		requireStatus(t, track(t, deps, project.SecretKey, batch(9)), http.StatusOK)
+		requireStatus(t, track(t, deps, project.PublicKey, batch(1)), http.StatusTooManyRequests)
+	})
+	t.Run("a limit of one", func(t *testing.T) {
+		deps := setupDeps(t)
+		project := createTestProject(t, deps, "Test Project")
+		setPolicy(t, deps, project.ID, `{"events_per_minute": 1}`)
+		requireStatus(t, track(t, deps, project.PublicKey, batch(1)), http.StatusOK)
+	})
+	t.Run("bytes_per_day", func(t *testing.T) {
+		deps := setupDeps(t)
+		project := createTestProject(t, deps, "Test Project")
+		setPolicy(t, deps, project.ID, fmt.Sprintf(`{"bytes_per_day": %d}`, 4*len(batch(5))))
+		for range 2 {
+			requireStatus(t, track(t, deps, project.PublicKey, batch(5)), http.StatusOK)
+		}
+		requireStatus(t, track(t, deps, project.PublicKey, batch(5)), http.StatusTooManyRequests)
+		for range 2 {
+			requireStatus(t, track(t, deps, project.SecretKey, batch(5)), http.StatusOK)
+		}
+	})
+	t.Run("events that were not stored are given back", func(t *testing.T) {
+		deps := setupDeps(t)
+		project := createTestProject(t, deps, "Test Project")
+		setPolicy(t, deps, project.ID, `{"events_per_minute": 10}`)
+		require.NoError(t, deps.Buffer.Shutdown(t.Context()))
+		for range 3 {
+			requireStatus(t, track(t, deps, project.PublicKey, batch(5)), http.StatusServiceUnavailable)
+		}
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 
 	"wirelog/internal/middleware"
@@ -48,6 +49,8 @@ type ingestRequest struct {
 	// its own, and whether it was cut off.
 	held         int64
 	hurried, cut bool
+	// public says that the key is.
+	public bool
 }
 
 var errBusy = errors.New("too many requests are being read")
@@ -103,7 +106,7 @@ func (l *IngestLimits) read(w http.ResponseWriter, r *http.Request) *ingestReque
 		_ = conn.SetReadDeadline(t) //nolint:errcheck // without it, the server's own deadline stays
 	}
 	if middleware.FromPublicKey(r) {
-		in.network = middleware.ClientNetwork(r)
+		in.network, in.public = middleware.ClientNetwork(r), true
 	}
 	l.bodies.receiving(in)
 	in.body, err = readBody(countedBody{r.Body, in}, r.ContentLength, pol.MaxRequestBytes, in.network == "")
@@ -165,20 +168,37 @@ func readBody(r io.Reader, contentLength int64, limit int, trusted bool) ([]byte
 }
 
 // allow counts a request against its project's limits, and answers when it is over one.
+// Everyone can have the public key, so together its senders get half of each limit. The
+// rest is left for what the project's own servers send.
 func (l *IngestLimits) allow(w http.ResponseWriter, req *ingestRequest, events int) bool {
-	key, pol := "proj:"+req.project.ID, req.policy
+	pol := req.policy
 	req.countedAt = time.Now()
-	req.events = []ratelimit.Check{
-		{Key: key, Window: time.Minute, Limit: pol.EventsPerMinute, Weight: events},
-		{Key: key, Window: time.Hour, Limit: pol.EventsPerHour, Weight: events},
-		{Key: key, Window: 24 * time.Hour, Limit: pol.EventsPerDay, Weight: events},
-	}
-	bytes := ratelimit.Check{Key: "bytes:" + req.project.ID, Window: 24 * time.Hour, Limit: pol.BytesPerDay, Weight: len(req.body)}
-	wait := l.Limiter.Take(req.countedAt, append(req.events, bytes)...)
+	req.events = shared(req, "proj:"+req.project.ID,
+		ratelimit.Check{Window: time.Minute, Limit: pol.EventsPerMinute, Weight: events},
+		ratelimit.Check{Window: time.Hour, Limit: pol.EventsPerHour, Weight: events},
+		ratelimit.Check{Window: 24 * time.Hour, Limit: pol.EventsPerDay, Weight: events})
+	bytes := shared(req, "bytes:"+req.project.ID,
+		ratelimit.Check{Window: 24 * time.Hour, Limit: pol.BytesPerDay, Weight: len(req.body)})
+	wait := l.Limiter.Take(req.countedAt, slices.Concat(req.events, bytes)...)
 	if wait > 0 {
 		middleware.TooMany(w, wait, "rate limit exceeded")
 	}
 	return wait == 0
+}
+
+// shared returns the limits under a key, and with a public key also its senders' half
+// of each. An odd limit is rounded up for them, so that a limit of one still lets one in.
+func shared(req *ingestRequest, key string, limits ...ratelimit.Check) []ratelimit.Check {
+	checks := make([]ratelimit.Check, 0, 2*len(limits))
+	for _, c := range limits {
+		c.Key = key
+		checks = append(checks, c)
+		if req.public {
+			c.Key, c.Limit = "public:"+key, c.Limit-c.Limit/2
+			checks = append(checks, c)
+		}
+	}
+	return checks
 }
 
 // notStored gives back the events of an allowed request that failed, because the

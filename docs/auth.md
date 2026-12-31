@@ -28,7 +28,7 @@ Each project has a default `pk_`/`sk_` pair on the `projects` row and up to 50 a
 
 Everyone who opens a page can read its public key, so treat what it sends as claims by strangers. With one, anybody can:
 
-- send any event in the name of any user, up to the project's limits;
+- send any event in the name of any user, up to half of the project's limits. The other half is left for your servers, but other visitors can be refused until the limit starts again;
 - link any device to any user, so the device's anonymous events count as theirs;
 - set profile properties of any user, except those that were last written with a secret key or a token.
 
