@@ -7,6 +7,9 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { WireLog, WireLogError, __wirelogInternals, wl as singleton } from "./client.js";
 
+// Node 18 can mock neither Date nor timers this way. The client itself runs there.
+const mocksTime = { skip: Number(process.versions.node.split(".")[0]) < 20 };
+
 interface MockRequest {
   path: string;
   method: string;
@@ -772,7 +775,7 @@ describe("answers from the server", () => {
     assert.equal(followed, 0);
   });
 
-  it("stops waiting for a server that never finishes its answer", async () => {
+  it("stops waiting for a server that never finishes its answer", mocksTime, async () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     let answering: () => void = () => {};
     const realFetch = globalThis.fetch;
@@ -963,7 +966,7 @@ describe("close", () => {
     assert.ok(done());
   };
 
-  it("tries again before it ends", async () => {
+  it("tries again before it ends", mocksTime, async () => {
     await closing((hit, res) => {
       res.writeHead(hit === 1 ? 503 : 200, { "Content-Type": "application/json", "Retry-After": "2" });
       res.end('{"accepted":1}');
@@ -979,7 +982,7 @@ describe("close", () => {
     });
   });
 
-  it("sends nothing after it ended", async () => {
+  it("sends nothing after it ended", mocksTime, async () => {
     await closing((_hit, res) => {
       res.writeHead(503, { "Retry-After": "20" }).end();
     }, async (wl, state, pass) => {
@@ -991,7 +994,7 @@ describe("close", () => {
     });
   });
 
-  it("ends after 10 seconds without an answer, also when a flush was under way", async () => {
+  it("ends after 10 seconds without an answer, also when a flush was under way", mocksTime, async () => {
     await closing(() => {}, async (wl, state, pass) => {
       await wl.track({ event_type: "bye" });
       const flushed = wl.flush();
